@@ -1,3 +1,4 @@
+import { getActiveSkillGroups } from './pob-analyzer';
 import { getPoENinjaGems, getCurrentLeague, PoEItem } from './poe-ninja';
 
 export type GemInfo = {
@@ -17,14 +18,144 @@ export type GemGroup = {
 };
 
 const GEM_DB: Record<string, { act: number, npc: string, quest: string, classes?: string[] }> = {
-  'holy strike': { act: 1, npc: 'Nessa', quest: 'Twilight Strand', classes: ['Templar'] },
-  'minion damage': { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Templar', 'Scion'] },
-  'added lightning damage': { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
-  'despair': { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Shadow', 'Ranger', 'Scion'] },
-  'conductivity': { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
-  'raise spectre': { act: 3, npc: 'Clarissa', quest: 'A Fixture of Fate', classes: ['Witch'] },
-  'minion pact': { act: 10, npc: 'Boss Drop', quest: 'Catarina' },
-  'companionship': { act: 0, npc: 'Aukuna, the Black Sekhema', quest: 'Legion/Timeless' },
+  // ── Act 1: Nessa ─────────────────────────────────────────────────────────
+  'holy strike':           { act: 1, npc: 'Nessa', quest: 'Twilight Strand', classes: ['Templar'] },
+  'raise zombie':          { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Templar', 'Scion'] },
+  'summon skeletons':      { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Templar', 'Scion'] },
+  'fireball':              { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'freezing pulse':        { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'ice nova':              { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'frostbolt':             { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'spark':                 { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'ethereal knives':       { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Shadow', 'Ranger', 'Scion'] },
+  'spectral throw':        { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Shadow', 'Duelist', 'Ranger', 'Scion'] },
+  'clarity':               { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Ranger', 'Scion'] },
+  'minion damage':         { act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Templar', 'Scion'] },
+  'added lightning damage':{ act: 1, npc: 'Nessa', quest: 'The Caged Brute', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'added fire damage':     { act: 1, npc: 'Nessa', quest: 'The Caged Brute' },
+  'added cold damage':     { act: 1, npc: 'Nessa', quest: 'The Caged Brute' },
+
+  // ── Act 1: Tarkleigh ─────────────────────────────────────────────────────
+  'ground slam':           { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute', classes: ['Marauder', 'Duelist', 'Templar', 'Scion'] },
+  'heavy strike':          { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute', classes: ['Marauder', 'Duelist', 'Templar', 'Scion'] },
+  'cleave':                { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute', classes: ['Marauder', 'Duelist', 'Ranger', 'Scion'] },
+  'rain of arrows':        { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute', classes: ['Duelist', 'Ranger', 'Shadow', 'Scion'] },
+  'caustic arrow':         { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute', classes: ['Shadow', 'Ranger', 'Scion'] },
+  'faster attacks':        { act: 1, npc: 'Tarkleigh', quest: 'The Caged Brute' },
+
+  // ── Act 2: Yeena ─────────────────────────────────────────────────────────
+  'arc':                   { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'ball lightning':        { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'ice shot':              { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Ranger', 'Shadow', 'Scion'] },
+  'lightning arrow':       { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Ranger', 'Duelist', 'Scion'] },
+  'summon raging spirit':  { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Witch', 'Templar', 'Marauder', 'Scion'] },
+  'flame dash':            { act: 2, npc: 'Yeena', quest: 'The Root of the Problem', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'lightning warp':        { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'faster casting':        { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel' },
+  'multiple projectiles':  { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel' },
+  'pierce':                { act: 2, npc: 'Yeena', quest: 'Sharp and Cruel' },
+
+  // ── Act 2: Greust ────────────────────────────────────────────────────────
+  'toxic rain':            { act: 2, npc: 'Greust', quest: 'The Eternal Road', classes: ['Shadow', 'Ranger', 'Scion', 'Duelist'] },
+  'shield charge':         { act: 2, npc: 'Greust', quest: 'The Eternal Road' },
+  'melee splash':          { act: 2, npc: 'Greust', quest: 'The Eternal Road' },
+
+  // ── Act 3: Clarissa ──────────────────────────────────────────────────────
+  'despair':               { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Shadow', 'Ranger', 'Scion'] },
+  'conductivity':          { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Shadow', 'Templar', 'Scion'] },
+  'flammability':          { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Templar', 'Scion', 'Marauder'] },
+  'frostbite':             { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Shadow', 'Scion'] },
+  'vulnerability':         { act: 3, npc: 'Clarissa', quest: 'Lost in Love', classes: ['Witch', 'Marauder', 'Duelist', 'Scion'] },
+  'raise spectre':         { act: 3, npc: 'Clarissa', quest: 'A Fixture of Fate', classes: ['Witch'] },
+
+  // ── Act 3: Siosa (Library) — available to all classes ────────────────────
+  'enfeeble':                      { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'blade vortex':                  { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'storm brand':                   { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'cold snap':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'vortex':                        { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'firestorm':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'glacial cascade':               { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'detonate dead':                 { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'power siphon':                  { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'kinetic blast':                 { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'reave':                         { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'cyclone':                       { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'lacerate':                      { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'animate guardian':              { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'essence drain':                 { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'contagion':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'blight':                        { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'splitting steel':               { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'perforate':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'righteous fire':                { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'controlled destruction':        { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'greater multiple projectiles':  { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'spell echo':                    { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'hypothermia':                   { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'combustion':                    { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'elemental focus':               { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'void manipulation':             { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'swift affliction':              { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'vicious projectiles':           { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'brutality':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'melee physical damage':         { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'concentrated effect':           { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'increased area of effect':      { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'deadly ailments':               { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'unbound ailments':              { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'elemental damage with attacks': { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'trap':                          { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'chain':                         { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'fork':                          { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'mirage archer':                 { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'ballista totem':                { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'cast on critical strike':       { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'cast when damage taken':        { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'inspiration':                   { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'iron will':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'lifetap':                       { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'iron grip':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'blood magic':                   { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'generosity':                    { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'burning damage':                { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'immolate':                      { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'bonechill':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'physical to lightning':         { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'energy leech':                  { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'close combat':                  { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'bloodthirst':                   { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+  'shockwave':                     { act: 3, npc: 'Siosa (Library)', quest: 'A Fixture of Fate' },
+
+  // ── Act 4: Petarus and Vanja (auras, heralds, curses) ────────────────────
+  'determination':     { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'grace':             { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'haste':             { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'hatred':            { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'wrath':             { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'discipline':        { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'vitality':          { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'anger':             { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'purity of elements':{ act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'purity of fire':    { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'purity of ice':     { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'purity of lightning':{ act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of ice':     { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of thunder': { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of fire':    { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of agony':   { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of ash':     { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'herald of purity':  { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'zealotry':          { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'malevolence':       { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'skitterbots':       { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'pride':             { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal' },
+  'earthquake':        { act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal', classes: ['Marauder', 'Duelist', 'Templar', 'Scion'] },
+  'ancestral warchief':{ act: 4, npc: 'Petarus and Vanja', quest: 'Breaking the Seal', classes: ['Marauder', 'Duelist', 'Templar', 'Scion'] },
+
+  // ── Special / Boss drop ───────────────────────────────────────────────────
+  'minion pact':    { act: 10, npc: 'Boss Drop', quest: 'Catarina' },
+  'companionship':  { act: 0,  npc: 'Aukuna, the Black Sekhema', quest: 'Legion/Timeless' },
 };
 
 const DROP_ONLY_LIST = ['empower', 'enlighten', 'enhance', 'portal', 'added chaos damage', 'companionship'];
@@ -173,7 +304,7 @@ export async function analyzeBuildGems(pobData: any): Promise<GemGroup[]> {
     });
   };
 
-  findGroups(pobData);
+  getActiveSkillGroups(pobData).forEach(findGroups);
 
   return Array.from(gemGroups.values());
 }

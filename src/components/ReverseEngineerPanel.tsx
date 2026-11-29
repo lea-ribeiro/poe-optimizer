@@ -1,5 +1,6 @@
 'use client';
 
+import { slotLabel } from '@/lib/slot-labels';
 import { useState } from 'react';
 import { TreeNodeMap } from '@/lib/tree-data';
 import { ReverseStage } from '@/lib/tree-engine';
@@ -7,6 +8,7 @@ import { BuildArchetype } from '@/lib/pob-analyzer';
 import { BuildItem } from '@/lib/item-analyzer';
 import { GemGroup } from '@/lib/gem-analyzer';
 import TreeDiagram from '@/components/TreeDiagram';
+import type { GemPlan, GemAcquisition } from '@/lib/gem-plan';
 
 type Props = {
   className: string;
@@ -17,7 +19,26 @@ type Props = {
   gemGroups: GemGroup[];
   stages: ReverseStage[];
   nodeMap: TreeNodeMap;
+  /** % DPS + % EHP each passive is worth to the finished build (from Path of Building). */
+  nodeValues?: Record<string, number> | null;
+  treeOrder?: 'pending' | 'value' | 'distance';
+  gemPlan?: GemPlan | null;
 };
+
+function ValueBadge({ v }: { v?: number }) {
+  if (v === undefined || v < 0.5) return null;
+  return <span className="text-[9px] font-black text-green-400 shrink-0" title="DPS + EHP this passive adds to the finished build">+{v >= 10 ? Math.round(v) : v.toFixed(1)}%</span>;
+}
+
+function GemChip({ g, dim }: { g: GemAcquisition; dim?: boolean }) {
+  const cls = g.isSupport ? 'border-blue-800/40 text-blue-300' : 'border-amber-700/50 text-amber-300';
+  return (
+    <span title={g.how + (g.reqLevel ? ` · requires level ${g.reqLevel}` : '')}
+      className={`px-2.5 py-1 rounded-lg border bg-slate-950 text-[11px] font-bold ${dim ? 'border-slate-800 text-slate-600' : cls}`}>
+      {g.name}
+    </span>
+  );
+}
 
 const STAGE_RING = [
   'border-green-500/50',
@@ -50,7 +71,13 @@ export default function ReverseEngineerPanel({
   gemGroups,
   stages,
   nodeMap,
+  nodeValues,
+  treeOrder = 'distance',
+  gemPlan,
 }: Props) {
+  const val = (id: string) => nodeValues?.[id];
+  const byValue = <T extends { id: string }>(list: T[]) => nodeValues ? [...list].sort((a, b) => (val(b.id) ?? 0) - (val(a.id) ?? 0)) : list;
+  const howByName = new Map((gemPlan?.shoppingList ?? []).map(g => [g.name.toLowerCase(), g.how]));
   const [selectedIdx, setSelectedIdx] = useState(0);
 
   const stage = stages[selectedIdx];
@@ -85,6 +112,12 @@ export default function ReverseEngineerPanel({
           ))}
         </div>
       </div>
+
+      <p className={`text-[11px] font-bold ${treeOrder === 'pending' ? 'text-purple-300 animate-pulse' : 'text-slate-500'}`}>
+        {treeOrder === 'pending' ? 'Path of Building is ranking every passive by how much it adds to the build…'
+          : treeOrder === 'value' ? 'Passives are taken in order of value per point (DPS + EHP each one adds to the finished build, from Path of Building), always as a connected tree.'
+          : 'Passives are taken nearest-first (Path of Building ranking unavailable).'}
+      </p>
 
       {/* Stage Stepper */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -153,7 +186,7 @@ export default function ReverseEngineerPanel({
                 </p>
                 {stage.newKeystones.map(n => (
                   <div key={n.id} className="p-3 bg-amber-950/15 border border-amber-900/30 rounded-xl">
-                    <p className="text-[12px] font-black text-amber-400">{n.name}</p>
+                    <p className="text-[12px] font-black text-amber-400 flex justify-between gap-2">{n.name}<ValueBadge v={val(n.id)} /></p>
                     {n.stats && (
                       <p className="text-[10px] text-slate-400 mt-1 leading-snug">{n.stats.join(' ')}</p>
                     )}
@@ -177,7 +210,7 @@ export default function ReverseEngineerPanel({
                       return (
                         <div
                           style={{
-                            backgroundImage: `url(${r.sheetUrl})`,
+                            backgroundImage: `url(/api/image-proxy?url=${encodeURIComponent(r.sheetUrl)})`,
                             backgroundPosition: `-${Math.round(r.x * scale)}px -${Math.round(r.y * scale)}px`,
                             backgroundSize: `${Math.round(r.sheetW * scale)}px ${Math.round(r.sheetH * scale)}px`,
                             width: displaySize,
@@ -205,9 +238,9 @@ export default function ReverseEngineerPanel({
                 <p className="text-[9px] font-black text-blue-500 uppercase tracking-widest border-b border-blue-500/10 pb-2">
                   Notables
                 </p>
-                {stage.newNotables.slice(0, 8).map(n => (
+                {byValue(stage.newNotables).slice(0, 8).map(n => (
                   <div key={n.id} className="px-3 py-2 bg-blue-950/10 border border-blue-900/20 rounded-lg">
-                    <p className="text-[11px] font-bold text-blue-300">{n.name}</p>
+                    <p className="text-[11px] font-bold text-blue-300 flex justify-between gap-2">{n.name}<ValueBadge v={val(n.id)} /></p>
                     {n.stats && (
                       <p className="text-[9px] text-slate-500 mt-0.5 leading-snug line-clamp-1">{n.stats[0]}</p>
                     )}
@@ -224,6 +257,35 @@ export default function ReverseEngineerPanel({
               </div>
             )}
           </div>
+
+          {/* Gem setup for this stage */}
+          {gemPlan && gemPlan.stages[selectedIdx] && (() => {
+            const g = gemPlan.stages[selectedIdx];
+            return (
+              <div className="space-y-3">
+                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Main skill links at this stage</p>
+                <div className="flex flex-wrap gap-2 items-center">
+                  {g.use.map(x => (
+                    <span key={x.gem.name} className="inline-flex items-center gap-1">
+                      <GemChip g={x.gem} />
+                      {x.insteadOf && <span className="text-[9px] text-slate-500">(until {x.insteadOf})</span>}
+                    </span>
+                  ))}
+                  {!g.use.length && <span className="text-[11px] text-slate-500">None of the main skill gems are available yet: level with another skill.</span>}
+                </div>
+                {selectedIdx === 0 && gemPlan.mainSkill?.reqLevel && gemPlan.mainSkill.reqLevel > 4 && (
+                  <p className="text-[10px] text-amber-400/80 font-bold">
+                    {gemPlan.mainSkill.name} needs level {gemPlan.mainSkill.reqLevel}{gemPlan.mainSkill.act ? ` (Act ${gemPlan.mainSkill.act})` : ''}: level with an early skill of the same type until then, and move the supports over when you switch.
+                  </p>
+                )}
+                {g.later.length > 0 && (
+                  <p className="text-[10px] text-slate-500">
+                    Later: {g.later.map(x => `${x.gem.name} (${x.reason})`).join(' · ')}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Tree Visualization */}
           <div className="space-y-2">
@@ -252,7 +314,7 @@ export default function ReverseEngineerPanel({
                 )}
                 <div className="min-w-0">
                   <p className="text-[11px] font-black text-[#af6025] truncate">{item.name}</p>
-                  <p className="text-[9px] text-slate-500 uppercase">{item.slot}</p>
+                  <p className="text-[9px] text-slate-500 uppercase">{slotLabel(item.slot)}</p>
                   {item.estimatedPrice ? (
                     <p className="text-[10px] text-amber-500 font-bold mt-0.5">~{Math.round(item.estimatedPrice)}c</p>
                   ) : (
@@ -264,6 +326,40 @@ export default function ReverseEngineerPanel({
           </div>
         </section>
       )}
+
+      {/* Gems to pick up, act by act */}
+      {gemPlan && gemPlan.shoppingList.length > 0 && (() => {
+        const groups = new Map<string, GemAcquisition[]>();
+        for (const g of gemPlan.shoppingList) {
+          const key = g.kind === 'trade' ? 'Buy on trade' : g.kind === 'transfigured' ? 'Labyrinth (Divine Font) or trade' : `Act ${g.act}`;
+          groups.set(key, [...(groups.get(key) ?? []), g]);
+        }
+        return (
+          <section className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-black text-blue-500 uppercase tracking-widest">Gems to pick up, act by act</h3>
+              <p className="text-[10px] text-slate-500 mt-1">
+                For a {className}: free quest rewards first, otherwise the cheapest vendor. From the PoE wiki.
+                {gemPlan.mainSkill && <> Main skill <span className="text-amber-400 font-bold">{gemPlan.mainSkill.name}</span>: {gemPlan.mainSkill.how}{gemPlan.mainSkill.reqLevel ? ` (level ${gemPlan.mainSkill.reqLevel})` : ''}.</>}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[...groups.entries()].map(([act, list]) => (
+                <div key={act} className="bg-slate-950 rounded-xl border border-slate-800 p-4 space-y-2">
+                  <p className="text-[10px] font-black text-amber-500 uppercase tracking-wider">{act}</p>
+                  {list.map(g => (
+                    <div key={g.name} className="text-[11px] leading-snug">
+                      <span className={`font-bold ${g.isSupport ? 'text-blue-300' : 'text-amber-300'}`}>{g.name}</span>
+                      {g.reqLevel ? <span className="text-slate-600"> · lvl {g.reqLevel}</span> : null}
+                      <p className="text-[10px] text-slate-500">{g.how}</p>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Endgame Gem Setup */}
       {gemGroups.length > 0 && (
@@ -281,9 +377,17 @@ export default function ReverseEngineerPanel({
                 </div>
                 <div className="p-4 space-y-2">
                   {group.gems.map((gem, j) => (
-                    <div key={j} className="flex justify-between items-center text-[11px]">
-                      <span className="font-bold text-slate-200 truncate">{gem.name}</span>
-                      <span className="text-slate-500 font-mono shrink-0 ml-2">{gem.level}/{gem.quality}%</span>
+                    <div key={j} className="py-1 border-b border-slate-800/50 last:border-0">
+                      <div className="flex justify-between items-center text-[11px]">
+                        <span className="font-bold text-slate-200 truncate">{gem.name}</span>
+                        <span className="text-slate-500 font-mono shrink-0 ml-2">{gem.level}/{gem.quality}%</span>
+                      </div>
+                      <div className="flex justify-between items-center mt-0.5">
+                        <span className="text-[9px] text-slate-600 truncate" title={howByName.get(gem.name.toLowerCase()) ?? gem.acquisition}>{howByName.get(gem.name.toLowerCase()) ?? gem.acquisition}</span>
+                        {(gem.price ?? 0) > 0 && (
+                          <span className="text-[9px] text-amber-500 font-bold shrink-0 ml-2">~{Math.round(gem.price!)}c</span>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -189,13 +189,56 @@ function bfsAllocatedOrder(startId: string, allocatedSet: Set<string>, nodeMap: 
 }
 
 /**
+ * Greedy "most value per point" allocation order through the allocated subgraph, like a
+ * levelling guide: from what's allocated so far, repeatedly take the path (through allocated
+ * nodes only) whose nodes add the most value per point spent. Every prefix stays connected to the
+ * class start, so each stage is a legal tree. `value` = what each node is worth to the finished
+ * build (from Path of Building); nodes worth nothing are taken nearest-first when nothing better
+ * is reachable.
+ */
+function valueAllocatedOrder(startId: string, allocatedSet: Set<string>, nodeMap: TreeNodeMap, value: Record<string, number>): string[] {
+  const taken = new Set<string>([startId]);
+  const order: string[] = [startId];
+  const worth = (id: string) => Math.max(0, value[id] ?? 0);
+
+  for (;;) {
+    // Multi-source BFS from everything allocated so far, through allocated-but-untaken nodes.
+    const parent = new Map<string, string | null>();
+    const queue: string[] = [];
+    for (const id of taken) { parent.set(id, null); queue.push(id); }
+    for (let qi = 0; qi < queue.length; qi++) {
+      const id = queue[qi];
+      for (const n of nodeMap[id]?.out ?? []) {
+        if (!parent.has(n) && allocatedSet.has(n) && !taken.has(n)) { parent.set(n, id); queue.push(n); }
+      }
+    }
+
+    let best: { path: string[]; score: number } | null = null;
+    for (const t of queue) {
+      if (taken.has(t)) continue;
+      const path: string[] = [];
+      for (let c: string | null | undefined = t; c && !taken.has(c); c = parent.get(c)) path.push(c);
+      path.reverse();
+      const total = path.reduce((s, id) => s + worth(id), 0);
+      // value per point; tiny length tie-breaker so free nodes go nearest-first
+      const score = total / path.length - path.length * 1e-6;
+      if (!best || score > best.score) best = { path, score };
+    }
+    if (!best) break;
+    for (const id of best.path) { taken.add(id); order.push(id); }
+  }
+  return order;
+}
+
+/**
  * Takes a single endgame PoB and generates a 5-stage leveling roadmap by:
  *  1. Finding the class start node (via class name match in nodeMap)
  *  2. BFS through ONLY the allocated subgraph — every prefix is a connected, valid tree
  *  3. Bucketing into campaign/mapping stages by passive-point milestones
  *  4. Staging ascendancy nodes 2-per-lab across the later stages
  */
-export function generateBFSTreeRoadmap(pobData: any, nodeMap: TreeNodeMap): ReverseStage[] {
+/** `nodeValues` (optional): node id → value to the finished build; orders the tree by value per point. */
+export function generateBFSTreeRoadmap(pobData: any, nodeMap: TreeNodeMap, nodeValues?: Record<string, number>): ReverseStage[] {
   const className: string = pobData.PathOfBuilding?.Build?.[0]?.$.className ?? '';
   const ascendancyClass: string = pobData.PathOfBuilding?.Build?.[0]?.$.ascendClassName ?? '';
   const allNodeIds = getActiveNodeIds(pobData);
@@ -256,9 +299,9 @@ export function generateBFSTreeRoadmap(pobData: any, nodeMap: TreeNodeMap): Reve
   }
 
   // BFS through only the allocated regular subgraph — every prefix is a connected tree.
-  const orderedRegularIds = startId
-    ? bfsAllocatedOrder(startId, regularSet, nodeMap)
-    : regularNodeIds;
+  const orderedRegularIds = !startId ? regularNodeIds
+    : nodeValues ? valueAllocatedOrder(startId, regularSet, nodeMap, nodeValues)
+    : bfsAllocatedOrder(startId, regularSet, nodeMap);
 
   // Each lab unlocks 1 ascendancy notable (plus any connector/path nodes needed to reach it).
   // Walk the BFS-ordered class ascendancy list, advancing to the next lab each time we hit
@@ -321,9 +364,9 @@ function extractClusterJewelNotables(pobData: any): string[] {
         const trimmed = line.trim();
         // "Added Passive Skill is X" names an actual notable; "Added Small Passive Skills..."
         // describes filler nodes — exclude those.
-        if (trimmed.startsWith('Added Passive Skill is ') && !trimmed.toLowerCase().includes('small passive')) {
-          notables.push(trimmed.slice('Added Passive Skill is '.length).trim());
-        }
+        // PoB writes these with a leading count: "1 Added Passive Skill is Conjured Wall".
+        const m = trimmed.replace(/^\{[^}]*\}/, '').match(/^(?:1 )?Added Passive Skill is (.+)$/);
+        if (m && !/small passive|jewel socket/i.test(trimmed)) notables.push(m[1].trim());
       }
     }
     return notables;

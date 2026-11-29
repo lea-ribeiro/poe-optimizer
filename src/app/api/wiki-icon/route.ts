@@ -23,8 +23,20 @@ async function fetchIconFromWiki(itemName: string): Promise<string | null> {
 
   // Cargo's response key is the literal field label with a space, not the snake_case field name.
   const iconFile = cargoResp.data?.cargoquery?.[0]?.title?.['inventory icon'];
-  if (!iconFile) return null;
+  if (!iconFile) {
+    // Some newer items (e.g. Viscera body parts: "Voltaic Skull", "Greater Arachnid Leg") have no
+    // Cargo item row, only an uploaded "<Name> inventory icon.png" - tiers share one image.
+    const bare = itemName.replace(/^(Lesser|Greater|Grand|Perfect) /, '');
+    for (const candidate of new Set([itemName, bare])) {
+      const url = await fileUrl(`File:${candidate} inventory icon.png`);
+      if (url) return url;
+    }
+    return null;
+  }
+  return fileUrl(iconFile);
+}
 
+async function fileUrl(iconFile: string): Promise<string | null> {
   const imageInfoUrl = `${WIKI_API}?action=query&titles=${encodeURIComponent(iconFile)}&prop=imageinfo&iiprop=url&format=json&origin=*`;
   const infoResp = await axios.get(imageInfoUrl, { headers: { 'User-Agent': USER_AGENT } });
 

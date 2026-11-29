@@ -1,5 +1,6 @@
 'use client';
 
+import { slotLabel } from '@/lib/slot-labels';
 import type { BuildItem, ModComparison } from '@/lib/item-analyzer';
 import type { TreeNodeEntry } from '@/lib/tree-engine';
 
@@ -76,7 +77,7 @@ export function ItemDisplay({
         <div className="space-y-4">
           <div className="border-b border-white/10 pb-2 text-center">
             <p className={`text-base font-black uppercase tracking-tight ${getRarityColor(item.rarity)}`}>{item.name}</p>
-            <p className="text-[11px] text-slate-500 font-bold uppercase">{item.rarity} {item.slot}</p>
+            <p className="text-[11px] text-slate-500 font-bold uppercase">{item.rarity} {slotLabel(item.slot)}</p>
           </div>
           {item.implicits && item.implicits.length > 0 && (
             <div className="space-y-2">
@@ -188,7 +189,7 @@ export default function BuildPanel({
                     <ItemDisplay
                       key={idx}
                       item={item}
-                      label={item.slot}
+                      label={slotLabel(item.slot)}
                       tooltipDirection="bottom"
                       status={getItemStatus(item.slot, item.name, gearComparison)}
                     />

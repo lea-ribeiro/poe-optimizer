@@ -1,23 +1,58 @@
 'use client';
 
+import { slotLabel } from '@/lib/slot-labels';
 import type { BuildItem, ModComparison } from '@/lib/item-analyzer';
+import { formatPct, SwapImpactState } from '@/lib/swap-impact';
 import { ItemDisplay, getRarityColor, getModColor, cleanMod } from './BuildPanel';
 
-export type GearSlot = {
-  slot: string;
-  current?: BuildItem;
-  target?: BuildItem;
-  isMatched: boolean;
-  upgrades: ModComparison[];
-};
+import type { GearSlot } from '@/lib/upgrade-ranking';
+export type { GearSlot };
 
 type Props = {
   gearComparison: GearSlot[];
   isOpen: boolean;
   onToggle: () => void;
+  tradeUrls?: Record<string, string>;
+  divineRate?: number;
+  marketProgress?: { done: number; total: number };
+  /** Headless-PoB result of equipping the target item in the current build, keyed by slot. */
+  impacts?: SwapImpactState['bySlot'];
 };
 
-export default function GearMatchUpSection({ gearComparison, isOpen, onToggle }: Props) {
+function formatPrice(chaos: number, divineRate: number) {
+  return chaos >= divineRate ? `${(chaos / divineRate).toFixed(1)} div` : `${Math.round(chaos)}c`;
+}
+
+/** Where the target item's price comes from, and how much to trust it. */
+function PriceTag({ item, divineRate }: { item: BuildItem; divineRate: number }) {
+  const m = item.market;
+  if (m?.status === 'pending') {
+    return <p className="text-[10px] font-bold text-slate-500 animate-pulse">Checking trade listings…</p>;
+  }
+  if (m?.status === 'done' && m.count && item.estimatedPrice) {
+    return (
+      <div className="space-y-0.5">
+        <p className="text-[12px] font-black text-amber-400">~{formatPrice(item.estimatedPrice, divineRate)}</p>
+        <p className="text-[9px] font-bold text-slate-500">{m.count} similar listed · from {formatPrice(m.low || 0, divineRate)}</p>
+        {!!m.dropped?.length && (
+          <p className="text-[9px] text-slate-600 max-w-[220px] ml-auto" title={`Not required in the search:\n${m.dropped.join('\n')}`}>
+            matched without {m.dropped.length} minor mod{m.dropped.length > 1 ? 's' : ''}
+          </p>
+        )}
+      </div>
+    );
+  }
+  if (!item.estimatedPrice) return null;
+  const label = item.rarity === 'UNIQUE' ? 'poe.ninja' : m?.status === 'done' ? 'no similar listings · rough estimate' : m?.status === 'error' ? 'trade lookup failed · rough estimate' : 'rough estimate';
+  return (
+    <div className="space-y-0.5">
+      <p className="text-[12px] font-black text-amber-400">~{formatPrice(item.estimatedPrice, divineRate)}</p>
+      <p className="text-[9px] font-bold text-slate-500">{label}</p>
+    </div>
+  );
+}
+
+export default function GearMatchUpSection({ gearComparison, isOpen, onToggle, tradeUrls = {}, divineRate = 150, marketProgress, impacts = {} }: Props) {
   return (
     <section className="bg-slate-900 rounded-3xl border border-amber-900/30 shadow-xl overflow-visible">
       <button onClick={onToggle} className="w-full p-8 flex justify-between items-center hover:bg-white/5 transition-colors rounded-t-3xl">
@@ -26,6 +61,11 @@ export default function GearMatchUpSection({ gearComparison, isOpen, onToggle }:
           <div>
             <h2 className="text-3xl font-black text-white uppercase tracking-tighter leading-none">Gear Match-Up</h2>
             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">Surgical Mod Comparison</p>
+            {marketProgress && marketProgress.done < marketProgress.total && (
+              <p className="text-[10px] text-amber-500/70 font-bold mt-1 animate-pulse">
+                Pricing rares from live trade listings: {marketProgress.done}/{marketProgress.total} (GGG limits searches, this can take a few minutes)
+              </p>
+            )}
           </div>
         </div>
         <span className="text-2xl text-slate-600">{isOpen ? '−' : '+'}</span>
@@ -37,17 +77,38 @@ export default function GearMatchUpSection({ gearComparison, isOpen, onToggle }:
             {gearComparison.map((g, idx) => (
               <div key={idx} className={`flex flex-col p-6 bg-slate-950 rounded-[2rem] border transition-all ${g.isMatched ? 'border-green-900/20' : 'border-white/5'}`}>
                 <div className="flex items-center gap-8 mb-6">
-                  <div className="w-24 text-[11px] font-black text-amber-500 uppercase tracking-tighter text-center">{g.slot}</div>
+                  <div className="w-24 text-[11px] font-black text-amber-500 uppercase tracking-tighter text-center">{slotLabel(g.slot)}</div>
                   <div className="flex-1 flex justify-between items-center gap-12">
                     <div className="flex-1 flex items-center justify-center gap-12">
                       <ItemDisplay item={g.current} label="My Progress" />
                       <div className={`text-2xl font-black ${g.isMatched ? 'text-green-500/30' : 'text-red-500/30'}`}>→</div>
                       <ItemDisplay item={g.target} label="Target Goal" />
                     </div>
-                    <div className="min-w-[150px] text-right">
+                    <div className="min-w-[150px] text-right space-y-2">
                       <span className={`text-[11px] font-black px-4 py-2 rounded-full uppercase tracking-widest inline-block whitespace-nowrap ${g.upgrades.length === 0 ? 'text-green-500 bg-green-500/10' : 'text-amber-500 bg-amber-500/10 animate-pulse'}`}>
                         {g.upgrades.length === 0 ? 'Perfect Match' : `${g.upgrades.length} Improvements`}
                       </span>
+                      {g.target && !g.isMatched && <PriceTag item={g.target} divineRate={divineRate} />}
+                      {!g.isMatched && impacts[g.slot]?.impact && (() => {
+                        const imp = impacts[g.slot].impact!;
+                        const cls = (x: number) => (x >= 0.5 ? 'text-green-400' : x <= -0.5 ? 'text-red-400' : 'text-slate-500');
+                        return (
+                          <div className="space-y-0.5" title="Path of Building calculation: your build with this item equipped">
+                            <p className="text-[11px] font-black">
+                              <span className={cls(imp.dpsPct)}>{formatPct(imp.dpsPct)} DPS</span>
+                              <span className="text-slate-600"> · </span>
+                              <span className={cls(imp.ehpPct)}>{formatPct(imp.ehpPct)} EHP</span>
+                            </p>
+                            {imp.warnings.map(w => <p key={w} className="text-[9px] font-bold text-red-400/80">⚠ {w}</p>)}
+                          </div>
+                        );
+                      })()}
+                      {!g.isMatched && tradeUrls[g.slot] && (
+                        <a href={tradeUrls[g.slot]} target="_blank" rel="noopener noreferrer"
+                          className="block text-[9px] font-black text-blue-400/60 hover:text-blue-400 uppercase tracking-widest transition-colors">
+                          {g.target?.market?.url ? '↗ See similar listings' : '↗ Search Trade'}
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>

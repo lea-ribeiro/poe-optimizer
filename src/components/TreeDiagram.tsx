@@ -83,6 +83,7 @@ export default function TreeDiagram({ nodeMap, currentIds, targetIds }: Props) {
           currentSet={currentSet}
           targetSet={targetSet}
           focusOnHighlighted={false}
+          relaxEdgeHighlight
         />
       ))}
     </div>

@@ -41,3 +41,10 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# local trade-price cache
+/.cache/
+
+
+# unpatched original kept locally for reference
+/pob-engine/runtime/luajit.exe.orig

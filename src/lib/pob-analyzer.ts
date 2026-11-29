@@ -17,11 +17,89 @@
 type KnownSkillDamageType = 'Elemental' | 'Chaos' | 'Physical' | 'WeaponDependent';
 
 const SKILL_DAMAGE_TYPES: Record<string, KnownSkillDamageType> = {
+  // Fire
   'righteous fire': 'Elemental',
+  'fireball': 'Elemental',
+  'firestorm': 'Elemental',
+  'scorching ray': 'Elemental',
+  'incinerate': 'Elemental',
+  'burning arrow': 'Elemental',
+  'searing bond': 'Elemental',
+  'magma orb': 'Elemental',
+  'volcanic fissure': 'Elemental',
+  'explosive arrow': 'Elemental',
+  'cremation': 'Elemental',
+  'flame surge': 'Elemental',
+  // Cold
+  'frostbolt': 'Elemental',
+  'ice nova': 'Elemental',
+  'freezing pulse': 'Elemental',
+  'vortex': 'Elemental',
+  'cold snap': 'Elemental',
+  'glacial cascade': 'Elemental',
+  'ice shot': 'Elemental',
+  'frost bomb': 'Elemental',
+  'winter orb': 'Elemental',
+  'frost blades': 'Elemental',
+  'ice crash': 'Elemental',
+  'glacial hammer': 'Elemental',
+  // Lightning
+  'arc': 'Elemental',
+  'ball lightning': 'Elemental',
+  'spark': 'Elemental',
+  'lightning tendrils': 'Elemental',
+  'storm call': 'Elemental',
+  'storm brand': 'Elemental',
+  'lightning strike': 'Elemental',
+  'static strike': 'Elemental',
+  'galvanic arrow': 'Elemental',
+  'lightning arrow': 'Elemental',
+  'crackling lance': 'Elemental',
+  'voltaxic burst': 'Elemental',
+  'storm burst': 'Elemental',
+  'orb of storms': 'Elemental',
+  'shock nova': 'Elemental',
+  'stormbind': 'Elemental',
+  'lightning trap': 'Elemental',
+  // Chaos
   'toxic rain': 'Chaos',
   'hexblast': 'Chaos',
-  'lightning strike': 'Elemental',
+  'caustic arrow': 'Chaos',
+  'essence drain': 'Chaos',
+  'contagion': 'Chaos',
+  'blight': 'Chaos',
+  'void sphere': 'Chaos',
+  'soulrend': 'Chaos',
+  // Physical
+  'ground slam': 'Physical',
+  'heavy strike': 'Physical',
+  'cyclone': 'Physical',
+  'reave': 'Physical',
+  'cleave': 'Physical',
+  'sunder': 'Physical',
+  'earthquake': 'Physical',
+  'double strike': 'Physical',
+  'ethereal knives': 'Physical',
+  'spectral throw': 'Physical',
+  'blade flurry': 'Physical',
+  'blade vortex': 'Physical',
+  'splitting steel': 'Physical',
+  'perforate': 'Physical',
+  'lacerate': 'Physical',
+  'rain of arrows': 'Physical',
+  'dominating blow': 'Physical',
+  'shield crush': 'Physical',
+  'raise zombie': 'Physical',
+  'raise spectre': 'Physical',
+  'summon skeletons': 'Physical',
+  'animate weapon': 'Physical',
+  'summon raging spirit': 'Elemental',
+  // WeaponDependent
   'kinetic blast': 'WeaponDependent',
+  'power siphon': 'WeaponDependent',
+  'wild strike': 'WeaponDependent',
+  'frenzy': 'WeaponDependent',
+  'spectral shield throw': 'WeaponDependent',
 };
 
 function getKnownSkillDamageType(skillName: string): KnownSkillDamageType | undefined {
@@ -43,52 +121,96 @@ export type BuildArchetype = {
   breakdown: { chaos: number, ele: number, phys: number };
 };
 
+const toArray = (v: any): any[] => (Array.isArray(v) ? v : v ? [v] : []);
+
+/** PoB's nameSpec omits "Support" (e.g. "Hypothermia"); the gemId/skillId carry it reliably. */
+export function isSupportGem(d: { gemId?: string; skillId?: string; nameSpec?: string }): boolean {
+  return /SupportGem|^Support/.test(d.gemId || '') || /^Support/.test(d.skillId || '') || /\bsupport$/i.test(d.nameSpec || '');
+}
+
+/**
+ * Skill groups of the *active* skill set. Handles both the legacy layout (<Skills><Skill/>) and
+ * modern multi-set exports (<Skills activeSkillSet="N"><SkillSet id="N"><Skill/></SkillSet>).
+ */
+export function getActiveSkillGroups(pobData: any): any[] {
+  const skillsNode = pobData?.PathOfBuilding?.Skills?.[0];
+  if (!skillsNode) return [];
+  const sets = toArray(skillsNode.SkillSet);
+  if (sets.length) {
+    const activeId = skillsNode.$?.activeSkillSet;
+    const set = sets.find((s: any) => s.$?.id === activeId) || sets[0];
+    return toArray(set.Skill);
+  }
+  return toArray(skillsNode.Skill);
+}
+
 export function analyzeBuildArchetype(pobData: any): BuildArchetype {
-  const stats = pobData.PathOfBuilding.Build[0].PlayerStat || [];
-  const skillsRaw = pobData.PathOfBuilding.Skills[0].Skill || [];
-  const skills = Array.isArray(skillsRaw) ? skillsRaw : [skillsRaw];
-  
+  const statsRaw = pobData.PathOfBuilding.Build[0].PlayerStat;
+  // xml2js wraps multiple elements as arrays but leaves single elements as plain objects.
+  const stats: any[] = Array.isArray(statsRaw) ? statsRaw : statsRaw ? [statsRaw] : [];
+  const skills = getActiveSkillGroups(pobData);
   const getStat = (name: string) => parseFloat(stats.find((s: any) => s.$.stat === name)?.$.value || '0');
 
   // 1. Detect Main Skill
-  let mainSkillName = 'Unknown';
-  let allGemsInBuild: { name: string, isMain: boolean, links: number, isSupport: boolean }[] = [];
-  const findGems = (obj: any, isMainGroup: boolean = false) => {
-    if (!obj || typeof obj !== 'object') return;
-    if (obj.Gem) {
-      const gems = Array.isArray(obj.Gem) ? obj.Gem : [obj.Gem];
-      gems.forEach((g: any) => {
-        const d = g.$ || g;
-        if (d.enabled === 'true') {
-          allGemsInBuild.push({ 
-            name: d.nameSpec, 
-            isMain: isMainGroup || d.mainActiveSkill === 'true',
-            links: gems.length,
-            isSupport: d.nameSpec.toLowerCase().includes('support')
-          });
-        }
-      });
-    }
-    Object.entries(obj).forEach(([key, val]) => {
-      if (key === 'Gem') return;
-      const nextIsMain = isMainGroup || (key === 'Skill' && val && (val as any).$ && (val as any).$.mainActiveSkill === 'true');
-      if (Array.isArray(val)) val.forEach(v => findGems(v, nextIsMain));
-      else findGems(val, nextIsMain);
-    });
-  };
-  const mainSocketGroupIndex = parseInt(pobData.PathOfBuilding.Build[0].$.mainSocketGroup || '1') - 1;
-  if (skills[mainSocketGroupIndex]) findGems(skills[mainSocketGroupIndex], true);
-  if (allGemsInBuild.length === 0) findGems(pobData.PathOfBuilding.Skills);
-  const target = allGemsInBuild.find(g => g.isMain && !g.isSupport) || allGemsInBuild.filter(g => !g.isSupport).sort((a, b) => b.links - a.links)[0];
-  mainSkillName = target?.name || 'Unknown';
+  // PoB: Build.mainSocketGroup is a 1-based index into the active skill set's groups, and each
+  // group's mainActiveSkill is a 1-based index into that group's enabled *active* (non-support) gems.
+  const groupGems = (group: any): any[] =>
+    toArray(group?.Gem).map((g: any) => g.$ || {}).filter((d: any) => d.enabled !== 'false' && d.nameSpec);
+  const allGemsInBuild = skills.flatMap(groupGems);
+  const mainGroupIndex = parseInt(pobData.PathOfBuilding.Build[0].$.mainSocketGroup || '1') - 1;
+  let mainGroup = skills[mainGroupIndex];
+  if (!mainGroup || !groupGems(mainGroup).some(d => !isSupportGem(d))) {
+    // Fallback: the largest enabled link group with an active gem.
+    mainGroup = skills
+      .filter(s => s.$?.enabled !== 'false' && groupGems(s).some(d => !isSupportGem(d)))
+      .sort((a, b) => groupGems(b).length - groupGems(a).length)[0];
+  }
+  const mainGroupGems = mainGroup ? groupGems(mainGroup) : [];
+  const actives = mainGroupGems.filter(d => !isSupportGem(d));
+  const activeIdx = Math.max(0, parseInt(mainGroup?.$?.mainActiveSkill || '1') - 1);
+  const mainSkillName: string = (actives[activeIdx] || actives[0])?.nameSpec || 'Unknown';
+  // Text used for archetype flags: only the main link group, not every utility gem in the build.
+  const mainGroupText = mainGroupGems.map(d => `${d.nameSpec} ${d.gemId || ''} ${d.skillId || ''}`).join(' ').toLowerCase();
+
+  // Always log so a wrong stat name is easy to catch in browser DevTools (Console tab).
+  // Shows total count first — if it's 0 it means PoB had no main skill configured.
+  const nonZeroStats = stats
+    .filter((s: any) => parseFloat(s.$.value) > 0)
+    .map((s: any) => `${s.$.stat}=${s.$.value}`)
+    .join(' | ');
+  console.warn(`[PoB] PlayerStat count=${stats.length} | non-zero: ${nonZeroStats || '(none)'}`);
 
   // 2. Damage Detection
-  const totalCombined = getStat('CombinedDPS') || getStat('FullDPS') || getStat('AverageDamage') || 1;
+  // PoB exports different stat names depending on the skill type.
+  // Log ALL candidates explicitly (including zeros) so the right one is immediately visible.
+  const DPS_CANDIDATES = [
+    'TotalDPS',       // standard hit skills
+    'CombinedDPS',    // all-source sum (some PoB versions)
+    'FullDPS',        // includes DoT riders
+    'AverageDamage',  // per-hit, not per-second
+    'MinionTotalDPS', // summoner builds
+    'TotalDot',       // pure DoT builds (Ignite, Bleed, Poison)
+    'TrapDPS',        // trap builds
+    'MineDPS',        // mine builds
+    'TotemDPS',       // totem builds
+    'BrandDPS',       // brand builds (some PoB forks)
+  ];
+  console.warn(`[PoB] DPS candidates: ${DPS_CANDIDATES.map(n => `${n}=${getStat(n)}`).join(' | ')}`);
+
+  const totalCombined = DPS_CANDIDATES.reduce((acc, name) => acc || getStat(name), 0);
   const totalMana = getStat('Mana') || 4038;
   const items = pobData.PathOfBuilding.Items[0].Item || [];
   const itemArray = Array.isArray(items) ? items : [items];
   const itemsString = JSON.stringify(itemArray).toLowerCase();
-  const isAttackSkill = JSON.stringify(skills).toLowerCase().includes('attack');
+  // PoB's XML has no gem tags, so infer from names: attack-only supports in the link, or an
+  // attack-style active skill name. (Don't match 'strike' across the whole group: 'Increased
+  // Critical Strikes' sits in nearly every spell link.)
+  const activeText = actives.map(d => `${d.nameSpec} ${d.gemId || ''}`).join(' ').toLowerCase();
+  const isMinionSkill = /minion|summon|raise|animate|dominating blow/.test(mainGroupText);
+  const isAttackSkill = !isMinionSkill && (
+    /melee|faster attacks|multistrike|ancestral call|fortify|ruthless|brutality|impale|barrage|greater multiple projectiles|mirage archer|ballista/.test(mainGroupText)
+    || /strike|slam|slash|cleave|shot|arrow|blow|perforate|lacerate|cyclone|flicker|reave|blade flurry|rain of|kinetic|power siphon|sunder|earthquake|smite|bladestorm|frenzy|puncture/.test(activeText)
+  );
 
   // Detect Unholy Might (100% Phys to Chaos Conversion - verified current PoE1 behaviour,
   // post-3.24 rework; it used to be a 30% "as extra" bonus, not a full conversion).
@@ -164,10 +286,10 @@ export function analyzeBuildArchetype(pobData: any): BuildArchetype {
 
   return { 
     isCrit: getStat('CritChance') > 5, 
-    isMinion: JSON.stringify(skills).toLowerCase().includes('minion'), 
-    isSpell: JSON.stringify(skills).toLowerCase().includes('spell'), 
+    isMinion: isMinionSkill,
+    isSpell: !isAttackSkill && !isMinionSkill,
     isAttack: isAttackSkill,
-    defenseType: getStat('EnergyShield') > getStat('Life') * 2 ? 'ES' : (getStat('EnergyShield') > 500 ? 'Hybrid' : 'Life'), 
+    defenseType: getStat('Ward') > 1000 ? 'Ward' : getStat('EnergyShield') > getStat('Life') * 2 ? 'ES' : getStat('EnergyShield') > 500 ? 'Hybrid' : 'Life',
     mainSkillName, 
     damageType, 
     totalDPS: totalCombined,

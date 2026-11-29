@@ -21,47 +21,41 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Currency/Fragment lookups are not implemented against the current poe.ninja API' }, { status: 501 });
   }
 
-  // poe.ninja retired the old `/api/data/itemoverview` endpoint at some point after the
-  // community docs were written (it now 404s unconditionally, for every league/type). Their
-  // current site (an Astro app) calls this instead - same query params and response shape
-  // (lines[].chaosValue/.icon/.name), just a different path with a literal "current" version
-  // segment. Found by pulling apart poe.ninja's own JS bundles, since this isn't documented
-  // anywhere yet.
+  const SHARED_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'Accept': 'application/json',
+    'Referer': 'https://poe.ninja/',
+  };
+
+  // poe.ninja has two known endpoint paths for item overviews. Try the classic documented
+  // one first (stable for years), then the newer internal path as a fallback.
+  const urlCandidates = (targetLeague: string) => [
+    `https://poe.ninja/api/data/itemoverview?league=${targetLeague}&type=${type}`,
+    `https://poe.ninja/poe1/api/economy/stash/current/item/overview?league=${targetLeague}&type=${type}`,
+  ];
+
   const tryFetch = async (targetLeague: string) => {
-    const url = `https://poe.ninja/poe1/api/economy/stash/current/item/overview?league=${targetLeague}&type=${type}`;
-    console.log(`[PoENinjaProxy] Fetching: ${url}`);
-    
-    return axios.get(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Referer': 'https://poe.ninja/',
-        'X-Requested-With': 'XMLHttpRequest'
-      },
-      timeout: 10000
-    });
+    for (const url of urlCandidates(targetLeague)) {
+      try {
+        console.log(`[PoENinjaProxy] Trying: ${url}`);
+        const res = await axios.get(url, { headers: SHARED_HEADERS, timeout: 10_000 });
+        if (res.data?.lines?.length) {
+          console.log(`[PoENinjaProxy] OK (${res.data.lines.length} items) from ${url}`);
+          return res;
+        }
+      } catch (e: any) {
+        console.warn(`[PoENinjaProxy] ${url} → ${e.message}`);
+      }
+    }
+    return null;
   };
 
   try {
-    // Try provided league, then fallback to Standard
-    const attempts = [league, 'Standard'];
-    let lastError;
-    
-    for (const attempt of attempts) {
-      try {
-        const response = await tryFetch(attempt);
-        if (response.data && response.data.lines) {
-          return NextResponse.json(response.data);
-        }
-      } catch (e: any) {
-        lastError = e;
-        console.warn(`[PoENinjaProxy] Failed ${attempt}: ${e.message}`);
-        await new Promise(resolve => setTimeout(resolve, 300));
-      }
+    for (const attempt of [league, 'Standard']) {
+      const response = await tryFetch(attempt);
+      if (response) return NextResponse.json(response.data);
     }
-    
-    throw lastError || new Error('Failed to fetch from all sources');
+    throw new Error('all poe.ninja URLs exhausted');
   } catch (error: any) {
     console.error(`[PoENinjaProxy] Final Error (${type}):`, error.message);
     return NextResponse.json({ error: `Failed to fetch ${type}` }, { status: 500 });

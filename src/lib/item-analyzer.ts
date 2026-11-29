@@ -3,6 +3,7 @@ import { getWikiItemIcon } from './wiki-images';
 
 export type BuildItem = {
   name: string;
+  baseType?: string;
   slot: string;
   rarity: string;
   icon?: string;
@@ -14,19 +15,25 @@ export type BuildItem = {
   implicits?: string[];
   explicits?: string[];
   debugInfo?: string;
+  /** Raw PoB item text (used for live trade pricing of rares). */
+  raw?: string;
+  /** Live trade-market data for non-unique items, filled in after analysis. */
+  market?: { status: 'pending' | 'done' | 'error'; count?: number; low?: number; url?: string; dropped?: string[]; error?: string };
 };
 
 /**
  * Parses a raw PoB item string to extract its name and rarity.
  */
-export function parseItemName(itemRaw: string): { name: string, rarity: string } {
+export function parseItemName(itemRaw: string): { name: string, rarity: string, baseType?: string } {
   const lines = itemRaw.split('\n').map(l => l.trim()).filter(l => l.length > 0);
   const rarityLine = lines.find(l => l.toUpperCase().startsWith('RARITY:')) || '';
   const rarity = rarityLine.split(': ')[1]?.toUpperCase() || 'UNKNOWN';
-  
-  // The name is usually the first line that isn't Rarity and doesn't contain technical PoB data
-  const filteredLines = lines.filter(l => 
-    !l.toUpperCase().startsWith('RARITY:') && 
+
+  // The name is usually the first line that isn't Rarity and doesn't contain technical PoB data.
+  // For rare items PoB always emits two name lines: [0] = random rare name, [1] = base type.
+  const filteredLines = lines.filter(l =>
+    !l.toUpperCase().startsWith('RARITY:') &&
+    !l.toLowerCase().startsWith('item class:') &&
     !l.startsWith('--------') &&
     !l.startsWith('Unique ID:') &&
     !l.startsWith('Item Level:') &&
@@ -37,10 +44,23 @@ export function parseItemName(itemRaw: string): { name: string, rarity: string }
     !l.startsWith('Prefix:') &&
     !l.startsWith('Suffix:')
   );
-  
+
   const nameLine = filteredLines[0] || 'Unknown Item';
-  
-  return { name: nameLine, rarity };
+
+  // filteredLines[1] is the base type for both rare and unique items
+  // (e.g. "Titan Gauntlets", "Vaal Regalia", "Glorious Plate").
+  // Guard against stray meta lines that slipped the filter.
+  // Magic/Normal items have a single name line (the base is embedded in it), so line [1] is a mod.
+  const candidate = rarity === 'RARE' || rarity === 'UNIQUE' ? filteredLines[1] : undefined;
+  const baseType = candidate &&
+    !candidate.startsWith('Requires') &&
+    !candidate.startsWith('Corrupted') &&
+    !candidate.startsWith('Mirrored') &&
+    !candidate.match(/^\d/)
+    ? candidate
+    : undefined;
+
+  return { name: nameLine, rarity, baseType };
 }
 
 /**
@@ -134,6 +154,10 @@ const FLASK_BASE_NAMES: Record<string, string> = {
   'ruby': 'Ruby Flask',
   'sapphire': 'Sapphire Flask',
   'topaz': 'Topaz Flask',
+  'gold': 'Gold Flask',
+  'aquamarine': 'Aquamarine Flask',
+  'bismuth': 'Bismuth Flask',
+  'amethyst': 'Amethyst Flask',
 };
 
 /**
@@ -141,13 +165,15 @@ const FLASK_BASE_NAMES: Record<string, string> = {
  * Returns undefined when there isn't enough confidence to avoid a wasted lookup (e.g. a rare
  * item's randomly-generated name won't match any wiki page).
  */
-function guessWikiPageTitle(name: string, type: BuildItem['type'], itemTextLow: string): string | undefined {
+function guessWikiPageTitle(name: string, type: BuildItem['type'], itemTextLow: string, rarity = '', baseType?: string): string | undefined {
   if (type === 'Flask') {
     const cleanName = name.toLowerCase();
     const match = Object.keys(FLASK_BASE_NAMES).find(key => cleanName.includes(key));
     if (match) return FLASK_BASE_NAMES[match];
-    // Life/Mana/Hybrid flask tiers (e.g. "Divine Life Flask") aren't affixed like utility
-    // flasks are - the parsed name is already the exact base name.
+    // Life/Mana/Hybrid flasks: strip magic affixes ("Bubbling Eternal Life Flask of
+    // Acceleration" -> "Eternal Life Flask") to get the wiki page title.
+    const base = name.match(/\b(Small|Medium|Large|Greater|Grand|Giant|Colossal|Sacred|Hallowed|Sanctified|Divine|Eternal) (Life|Mana|Hybrid) Flask\b/i);
+    if (base) return base[0].replace(/\b\w/g, c => c.toUpperCase());
     if (cleanName.includes('flask')) return name;
     return undefined;
   }
@@ -157,6 +183,11 @@ function guessWikiPageTitle(name: string, type: BuildItem['type'], itemTextLow: 
   if (itemTextLow.includes('large cluster jewel')) return 'Large Cluster Jewel';
   if (itemTextLow.includes('medium cluster jewel')) return 'Medium Cluster Jewel';
   if (itemTextLow.includes('small cluster jewel')) return 'Small Cluster Jewel';
+
+  // Normal items: the name *is* the base (Spiked Club, Viscera like Voltaic Skull).
+  if (rarity === 'NORMAL') return name;
+  // Rares/uniques poe.ninja had no icon for: the wiki knows the base type.
+  if ((rarity === 'RARE' || rarity === 'UNIQUE') && baseType) return rarity === 'UNIQUE' ? name : baseType;
 
   return undefined;
 }
@@ -235,7 +266,7 @@ export async function analyzeBuildItems(pobData: any, mainSkill?: string): Promi
     // If it's not in a slot and not a jewel, skip it
     if (!slotRaw && !isJewelByText) return;
 
-    const { name, rarity } = parseItemName(itemRaw);
+    const { name, rarity, baseType } = parseItemName(itemRaw);
     const { prefixes, suffixes, implicits, explicits } = parseItemStats(itemRaw);
     
     const itemText = itemRaw.toLowerCase();
@@ -287,7 +318,28 @@ export async function analyzeBuildItems(pobData: any, mainSkill?: string): Promi
     const levelMatch = itemRaw.match(/Level: (\d+)/) || itemRaw.match(/Required Level: (\d+)/);
     if (levelMatch) levelRequirement = parseInt(levelMatch[1]);
 
-    const marketItem = allUniques.find(u => name.toLowerCase() === u.name.toLowerCase() || name.includes(u.name));
+    // poe.ninja lists variants (corrupted implicits, special drops, etc.) as separate entries
+    // under the same name. The first entry is not guaranteed to be the base item and is often
+    // the rarest/most expensive variant. Strategy:
+    //   1. Exact name match + no variant (base item) — most common, most relevant price.
+    //   2. Exact name match + highest listing count — most-traded variant ≈ standard price.
+    //   3. Partial name match fallback.
+    const nameLC = name.toLowerCase();
+    const exactMatches = allUniques.filter(u => nameLC === u.name.toLowerCase());
+    const marketItem = exactMatches.length > 0
+      ? exactMatches.reduce((best, u) => {
+          const bestBase = !best.variant;
+          const uBase = !u.variant;
+          if (bestBase && !uBase) return best; // keep base over variant
+          if (!bestBase && uBase) return u;      // upgrade to base
+          return u.listingCount > best.listingCount ? u : best; // same variant status → most-listed
+        }, exactMatches[0])
+      : allUniques.find(u => name.includes(u.name));
+
+    if (marketItem) {
+      console.log(`[Price] "${name}" → poe.ninja: variant="${marketItem.variant ?? 'base'}" listings=${marketItem.listingCount} chaos=${marketItem.chaosValue}`);
+    }
+
     let price = marketItem?.chaosValue || 0;
 
     // Advanced Jewel Pricing Logic
@@ -343,18 +395,25 @@ export async function analyzeBuildItems(pobData: any, mainSkill?: string): Promi
       for (const line of itemLines) {
         if (line.toUpperCase().startsWith('RARITY:')) continue;
         const cleanLine = line.toLowerCase();
-        // Prefer an influence-matched variant, fall back to non-influenced base
-        let bestMatch: PoEItem | null = null;
-        for (const b of allBaseTypes) {
+        const matches = allBaseTypes.filter(b => {
           const bName = b.name.toLowerCase();
-          if (cleanLine === bName || cleanLine.includes(bName)) {
-            if (influence && b.variant === influence) { bestMatch = b; break; }
-            if (!bestMatch) bestMatch = b;
-          }
-        }
-        if (bestMatch) {
-          icon = bestMatch.icon;
-          if (price === 0 && bestMatch.chaosValue > 0) price = bestMatch.chaosValue;
+          return cleanLine === bName || cleanLine.includes(bName);
+        });
+        if (matches.length) {
+          // poe.ninja splits bases by ilvl + influence and lists the priciest first (an ilvl 86
+          // double-influenced base can be tens of thousands of chaos). Price a rare as the
+          // cheapest variant that matches its own influence, or an uninfluenced one if it has none.
+          // poe.ninja's levelRequired on BaseType lines is the base's item level (82-86 only), so
+          // a base below that tier (e.g. an ilvl 71 rare) has no meaningful base price at all.
+          const itemLevel = parseInt(itemRaw.match(/Item Level:\s*(\d+)/i)?.[1] || '0');
+          const byPrice = matches
+            .filter(b => !itemLevel || (b.levelRequired ?? 0) <= itemLevel)
+            .sort((a, b) => a.chaosValue - b.chaosValue);
+          const priced = influence
+            ? byPrice.find(b => b.variant?.split('/').includes(influence))
+            : byPrice.find(b => !b.variant);
+          icon = matches[0].icon;
+          if (price === 0 && priced && priced.chaosValue > 0) price = priced.chaosValue;
           break;
         }
       }
@@ -375,10 +434,12 @@ export async function analyzeBuildItems(pobData: any, mainSkill?: string): Promi
 
     // Items poe.ninja has no pricing/icon data for (utility flasks and cluster jewel bases
     // aren't traded/tracked there) get resolved against the wiki below, after this loop.
-    const wikiQueryName = icon ? undefined : guessWikiPageTitle(name, type, itemText.toLowerCase());
+    const wikiQueryName = icon ? undefined : guessWikiPageTitle(name, type, itemText.toLowerCase(), rarity, baseType);
 
     const newItem: BuildItem = {
+      raw: itemRaw,
       name,
+      baseType,
       slot,
       rarity,
       icon,
@@ -398,6 +459,20 @@ export async function analyzeBuildItems(pobData: any, mainSkill?: string): Promi
   await Promise.all(pendingWikiLookups.map(async ({ item, queryName }) => {
     item.icon = await getWikiItemIcon(queryName);
   }));
+
+  // For unique items that poe.ninja returned 0 for, fall back to a live trade API lookup.
+  // Done sequentially with a small delay to stay within GGG's rate limit.
+  const missingPriceUniques = items.filter(i => i.rarity === 'UNIQUE' && !i.estimatedPrice);
+  for (const item of missingPriceUniques) {
+    try {
+      const res = await fetch(`/api/trade-price?type=item&name=${encodeURIComponent(item.name)}&league=${encodeURIComponent(league)}`);
+      const data = await res.json();
+      if (data.price > 0) item.estimatedPrice = data.price;
+    } catch {}
+    if (missingPriceUniques.indexOf(item) < missingPriceUniques.length - 1) {
+      await new Promise(r => setTimeout(r, 400)); // respect GGG rate limit between calls
+    }
+  }
 
   return items;
 }

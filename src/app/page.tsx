@@ -1,7 +1,17 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { processPoB } from '@/lib/pob-decoder';
+import { slotLabel } from '@/lib/slot-labels';
+import { useState, useEffect, useMemo } from 'react';
+import { processPoB, decodePoBString, parsePoBXml } from '@/lib/pob-decoder';
+import { computeImpact, formatPct, SwapImpactState } from '@/lib/swap-impact';
+import { rankGaps } from '@/lib/upgrade-ranking';
+import { diffGems } from '@/lib/gem-diff';
+import { buildReportHtml, downloadReport } from '@/lib/report-export';
+import FindUpgradesSection from '@/components/FindUpgradesSection';
+import type { FoundSlot } from '@/lib/upgrade-finder';
+import { fetchGemSources, buildGemPlan, type GemPlan } from '@/lib/gem-plan';
+import { fetchNodeValues } from '@/lib/node-values';
+import { buildRoadmapHtml } from '@/lib/roadmap-export';
 import { analyzeBuildItems, BuildItem, compareItems, ModComparison } from '@/lib/item-analyzer';
 import { getActiveNodeIds, getKeystones, compareTrees, TreeNodeEntry, TreeDiffResult, getMasterySelections, compareMasterySelections, MasteryDiffEntry, generateBFSTreeRoadmap, ReverseStage, compareClusterJewelNotables, ClusterJewelDiff } from '@/lib/tree-engine';
 import { getTreeNodeMap, TreeNodeMap } from '@/lib/tree-data';
@@ -14,6 +24,7 @@ import BuildPanel, { getRarityColor } from '@/components/BuildPanel';
 import GearMatchUpSection from '@/components/GearMatchUpSection';
 import TreeComparisonSection from '@/components/TreeComparisonSection';
 import SocketLinksSection from '@/components/SocketLinksSection';
+import { buildItemTradeUrl } from '@/lib/trade-stats';
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'optimize' | 'reverse'>('optimize');
@@ -49,8 +60,11 @@ export default function Home() {
     if (!selectedLeague) return;
     fetch(`/api/divine-rate?league=${encodeURIComponent(selectedLeague)}`)
       .then(r => r.json())
-      .then(data => { if (data.rate > 0) setDivineRate(data.rate); })
-      .catch(() => {});
+      .then(data => {
+        console.log(`[divine-rate] response for "${selectedLeague}":`, data);
+        if (data.rate > 0) setDivineRate(data.rate);
+      })
+      .catch(e => console.error('[divine-rate] fetch error:', e));
   }, [selectedLeague]);
 
   // ── Optimize mode state ──────────────────────────────────────────────────
@@ -58,9 +72,16 @@ export default function Home() {
   const [targetPobString, setTargetPobString] = useState('');
 
   const [buildData, setBuildData] = useState<any>(null);
+  // Decoded XML of the current build, sent to the local headless PoB to simulate item swaps.
+  const [currentXml, setCurrentXml] = useState('');
+  const [swapImpact, setSwapImpact] = useState<SwapImpactState>({ status: 'idle', bySlot: {} });
+  // Results of "Find Upgrades" (trade listings tested in the current build); also exported.
+  const [foundUpgrades, setFoundUpgrades] = useState<FoundSlot[] | null>(null);
   const [targetBuildData, setTargetBuildData] = useState<any>(null);
   const [analyzedItems, setAnalyzedItems] = useState<BuildItem[]>([]);
   const [targetAnalyzedItems, setTargetAnalyzedItems] = useState<BuildItem[]>([]);
+  // Live trade-market prices for the target build's non-unique items, keyed by slot.
+  const [targetMarket, setTargetMarket] = useState<Record<string, NonNullable<BuildItem['market']> & { price?: number }>>({});
   const [archetype, setArchetype] = useState<BuildArchetype | null>(null);
   const [targetArchetype, setTargetArchetype] = useState<BuildArchetype | null>(null);
   const [gemGroups, setGemGroups] = useState<GemGroup[]>([]);
@@ -87,6 +108,28 @@ export default function Home() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // ── URL sharing: read params on mount, write after analysis ─────────────
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const cur = params.get('c');
+    const tgt = params.get('t');
+    const rev = params.get('rev');
+    if (rev) {
+      setActiveTab('reverse');
+      setReversePobString(rev);
+    } else {
+      if (cur) setPobString(cur);
+      if (tgt) setTargetPobString(tgt);
+    }
+  }, []);
+
+  const copyShareLink = async () => {
+    await navigator.clipboard.writeText(window.location.href);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
 
   // ── Reverse mode state ───────────────────────────────────────────────────
   const [reversePobString, setReversePobString] = useState('');
@@ -100,6 +143,9 @@ export default function Home() {
   const [reverseItems, setReverseItems] = useState<BuildItem[]>([]);
   const [reverseGemGroups, setReverseGemGroups] = useState<GemGroup[]>([]);
   const [reverseStages, setReverseStages] = useState<ReverseStage[]>([]);
+  const [reverseNodeValues, setReverseNodeValues] = useState<Record<string, number> | null>(null);
+  const [reverseTreeOrder, setReverseTreeOrder] = useState<'pending' | 'value' | 'distance'>('distance');
+  const [reverseGemPlan, setReverseGemPlan] = useState<GemPlan | null>(null);
 
   const toggleSection = (key: keyof typeof sections) => {
     setSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -112,8 +158,11 @@ export default function Home() {
       const treeNodeMap = await getTreeNodeMap();
       setTreeNodeMap(treeNodeMap);
 
-      const result = await processPoB(pobString);
+      const xml = await decodePoBString(pobString);
+      const result = await parsePoBXml(xml);
+      setCurrentXml(xml);
       setBuildData(result);
+      setFoundUpgrades(null);
       const arch = analyzeBuildArchetype(result);
       setArchetype(arch);
       const currentItems = await analyzeBuildItems(result, arch.mainSkillName);
@@ -144,6 +193,11 @@ export default function Home() {
         ));
         setClusterDiff(compareClusterJewelNotables(result, tResult));
       }
+
+      const urlParams = new URLSearchParams();
+      urlParams.set('c', pobString);
+      if (targetPobString) urlParams.set('t', targetPobString);
+      window.history.replaceState(null, '', `?${urlParams.toString()}`);
     } catch (err: any) {
       setError(err.message || 'Failed to process build string.');
     } finally {
@@ -153,6 +207,9 @@ export default function Home() {
 
   const handleResetOptimize = () => {
     setBuildData(null);
+    setCurrentXml('');
+    setSwapImpact({ status: 'idle', bySlot: {} });
+    setFoundUpgrades(null);
     setTargetBuildData(null);
     setAnalyzedItems([]);
     setTargetAnalyzedItems([]);
@@ -190,8 +247,31 @@ export default function Home() {
       setReverseAscendancyName(result.PathOfBuilding?.Build?.[0]?.$.ascendClassName ?? '');
       setReverseBuildLevel(parseInt(result.PathOfBuilding?.Build?.[0]?.$.level ?? '100'));
 
+      // Show the distance-ordered roadmap right away, then upgrade it in the background:
+      // Path of Building values every passive (tree ordered by value per point) and the wiki
+      // says where each gem comes from (gem plan).
       setReverseStages(generateBFSTreeRoadmap(result, nodeMap));
+      setReverseNodeValues(null);
+      setReverseGemPlan(null);
+      setReverseTreeOrder('pending');
       setReverseAnalyzed(true);
+
+      const cls = result.PathOfBuilding?.Build?.[0]?.$.className ?? '';
+      fetchGemSources()
+        .then(src => setReverseGemPlan(buildGemPlan(gems, arch.mainSkillName, cls, src)))
+        .catch(e => console.error('[gem-plan]', e));
+      decodePoBString(reversePobString)
+        .then(xml => fetchNodeValues(xml, getActiveNodeIds(result)))
+        .then(values => {
+          setReverseNodeValues(values);
+          setReverseStages(generateBFSTreeRoadmap(result, nodeMap, values));
+          setReverseTreeOrder('value');
+        })
+        .catch(e => { console.error('[node-power]', e); setReverseTreeOrder('distance'); });
+
+      const urlParams = new URLSearchParams();
+      urlParams.set('rev', reversePobString);
+      window.history.replaceState(null, '', `?${urlParams.toString()}`);
     } catch (err: any) {
       setReverseError(err.message || 'Failed to process PoB string.');
     } finally {
@@ -199,11 +279,115 @@ export default function Home() {
     }
   };
 
+  const handleExportRoadmap = () => {
+    if (!reverseArchetype) return;
+    const html = buildRoadmapHtml({
+      generatedAt: new Date(),
+      className: reverseClassName,
+      ascendancy: reverseAscendancyName && reverseAscendancyName !== 'None' ? reverseAscendancyName : '',
+      buildLevel: reverseBuildLevel,
+      skill: reverseArchetype.mainSkillName,
+      damageType: reverseArchetype.damageType,
+      defenseType: reverseArchetype.defenseType,
+      dps: reverseArchetype.totalDPS,
+      stages: reverseStages,
+      nodeMap: treeNodeMap,
+      nodeValues: reverseNodeValues,
+      gemPlan: reverseGemPlan,
+      gemGroups: reverseGemGroups,
+      uniques: reverseItems.filter(i => i.rarity === 'UNIQUE'),
+      divineRate,
+    });
+    const slug = `${reverseAscendancyName || reverseClassName}-${reverseArchetype.mainSkillName}`
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    downloadReport(html, `levelling-roadmap-${slug}.html`);
+  };
+
+  // ── Live market pricing of the target's rares / cluster jewels / viscera ────────
+  // Prices go through /api/rare-price one at a time (the server queues them behind GGG's trade
+  // rate limit and caches them), and are layered onto the items without touching analysis state.
+  useEffect(() => {
+    if (!targetAnalyzedItems.length || !selectedLeague) return;
+    let cancelled = false;
+    const toPrice = targetAnalyzedItems.filter(i => i.raw && (
+      i.rarity === 'RARE' || (i.rarity === 'NORMAL' && ['Head', 'Body', 'Arm', 'Leg'].includes(i.slot))
+    ));
+    setTargetMarket(Object.fromEntries(toPrice.map(i => [i.slot, { status: 'pending' as const }])));
+    (async () => {
+      for (const item of toPrice) {
+        if (cancelled) return;
+        let entry: NonNullable<BuildItem['market']> & { price?: number };
+        try {
+          const res = await fetch('/api/rare-price', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ league: selectedLeague, slot: item.slot, raw: item.raw }),
+          });
+          const data = await res.json();
+          entry = res.ok
+            ? { status: 'done', price: data.price, count: data.count, low: data.low, url: data.url, dropped: data.dropped }
+            : { status: 'error', error: data.error };
+        } catch (e: any) {
+          entry = { status: 'error', error: e.message };
+        }
+        if (cancelled) return;
+        setTargetMarket(prev => ({ ...prev, [item.slot]: entry }));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [targetAnalyzedItems, selectedLeague]);
+
+  // ── Power of each target item in *your* build, via local headless Path of Building ─────────
+  // One batched job: every target gear item you don't already wear, equipped into its slot.
+  useEffect(() => {
+    if (!currentXml || !targetAnalyzedItems.length) return;
+    const simulatable = new Set(['Weapon', 'Offhand', 'Weapon Swap', 'Offhand Swap', 'Body Armour', 'Helmet', 'Gloves', 'Boots',
+      'Amulet', 'Ring 1', 'Ring 2', 'Ring 3', 'Belt', 'Head', 'Body', 'Arm', 'Leg']);
+    const swaps = targetAnalyzedItems
+      .filter(t => t.raw && t.type !== 'Jewel' && simulatable.has(t.slot))
+      .filter(t => analyzedItems.find(c => c.slot === t.slot)?.name.toLowerCase() !== t.name.toLowerCase())
+      .map(t => ({ id: t.slot, slot: t.slot, raw: t.raw! }));
+    if (!swaps.length) { setSwapImpact({ status: 'idle', bySlot: {} }); return; }
+
+    let cancelled = false;
+    setSwapImpact({ status: 'pending', bySlot: {} });
+    (async () => {
+      try {
+        const res = await fetch('/api/pob-calc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ xml: currentXml, swaps }),
+        });
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) { setSwapImpact({ status: 'error', error: data.error, bySlot: {} }); return; }
+        const bySlot: SwapImpactState['bySlot'] = {};
+        for (const s of data.swaps as { id: string; stats?: Record<string, number>; error?: string }[]) {
+          bySlot[s.id] = s.stats ? { impact: computeImpact(data.base, s.stats) } : { error: s.error };
+        }
+        setSwapImpact({ status: 'done', bySlot });
+      } catch (e: any) {
+        if (!cancelled) setSwapImpact({ status: 'error', error: e.message, bySlot: {} });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [currentXml, analyzedItems, targetAnalyzedItems]);
+
+  const pricedTargetItems = useMemo(() => targetAnalyzedItems.map(i => {
+    const m = targetMarket[i.slot];
+    if (!m) return i;
+    return { ...i, market: m, estimatedPrice: m.status === 'done' && m.price ? m.price : i.estimatedPrice };
+  }), [targetAnalyzedItems, targetMarket]);
+  const marketPending = Object.values(targetMarket).filter(m => m.status === 'pending').length;
+  const marketTotal = Object.keys(targetMarket).length;
+
   // 1:1 Gear Comparison Logic
-  const standardSlots = ['Weapon', 'Offhand', 'Weapon Swap', 'Offhand Swap', 'Body Armour', 'Helmet', 'Gloves', 'Boots', 'Amulet', 'Ring 1', 'Ring 2', 'Belt'];
+  const standardSlots = ['Weapon', 'Offhand', 'Weapon Swap', 'Offhand Swap', 'Body Armour', 'Helmet', 'Gloves', 'Boots', 'Amulet', 'Ring 1', 'Ring 2', 'Ring 3', 'Belt',
+    // Newer PoB equipment slots (body-part items with a single implicit); hidden unless a build uses them.
+    'Head', 'Body', 'Arm', 'Leg'];
   const jewelSlots = Array.from(new Set([
     ...analyzedItems.filter(i => i.type === 'Jewel').map(i => i.slot),
-    ...targetAnalyzedItems.filter(i => i.type === 'Jewel').map(i => i.slot)
+    ...pricedTargetItems.filter(i => i.type === 'Jewel').map(i => i.slot)
   ])).sort();
 
   const comparisonSlots = [...standardSlots, ...jewelSlots];
@@ -211,13 +395,13 @@ export default function Home() {
   const gearComparison = comparisonSlots
     .map(slot => {
       let current = analyzedItems.find(i => i.slot === slot);
-      let target = targetAnalyzedItems.find(i => i.slot === slot);
+      let target = pricedTargetItems.find(i => i.slot === slot);
 
       // Special handling for Jewels: if we have a Jewel slot with no target/current, 
       // try to find a matching jewel by name in the other list to align them
       if (slot.startsWith('Jewel') || slot.includes('Jewel')) {
         if (current && !target) {
-          target = targetAnalyzedItems.find(i => i.type === 'Jewel' && i.name.toLowerCase() === current?.name.toLowerCase());
+          target = pricedTargetItems.find(i => i.type === 'Jewel' && i.name.toLowerCase() === current?.name.toLowerCase());
         } else if (target && !current) {
           current = analyzedItems.find(i => i.type === 'Jewel' && i.name.toLowerCase() === target?.name.toLowerCase());
         }
@@ -261,12 +445,63 @@ export default function Home() {
     return sum + groupGemCost;
   }, 0);
 
+  // ── Trade URLs for target items you don't already have (pure, so derive per render) ──
+  const tradeUrls: Record<string, string> = {};
+  for (const g of gearComparison) {
+    if (!g.target || g.isMatched) continue;
+    const url = g.target.market?.url || buildItemTradeUrl(g.target, selectedLeague);
+    if (url) tradeUrls[g.slot] = url;
+  }
+
+  const rankedGaps = rankGaps(gearComparison, swapImpact.bySlot, divineRate, budget);
+
+  // ── Export everything as a standalone HTML file to send to a friend ──────────────────────
+  const reportStillLoading = marketPending > 0 || swapImpact.status === 'pending';
+  const handleExportReport = () => {
+    const b = buildData?.PathOfBuilding?.Build?.[0]?.$ ?? {};
+    const styles = [archetype?.isCrit && 'Crit', archetype?.isMinion && 'Minion', archetype?.isSpell && 'Spell', archetype?.isAttack && 'Attack']
+      .filter(Boolean) as string[];
+    const html = buildReportHtml({
+      generatedAt: new Date(),
+      league: selectedLeague,
+      divineRate,
+      budgetDivine: budget,
+      character: {
+        className: b.className ?? '',
+        ascendancy: b.ascendClassName && b.ascendClassName !== 'None' ? b.ascendClassName : '',
+        level: b.level ?? '',
+        skill: archetype?.mainSkillName ?? '',
+        damageType: archetype?.damageType ?? '',
+        defenseType: archetype?.defenseType ?? '',
+        styles,
+        dps: archetype?.totalDPS ?? 0,
+        targetDps: targetArchetype?.totalDPS || undefined,
+      },
+      hasTarget: !!targetBuildData,
+      simulation: swapImpact.status,
+      ranked: rankedGaps,
+      tradeUrls,
+      totalCostChaos: totalImprovementCost,
+      gems: targetGemGroups.length ? diffGems(gemGroups, targetGemGroups) : undefined,
+      tree: treeDiff,
+      mastery: masteryDiff,
+      cluster: clusterDiff,
+      found: foundUpgrades ?? undefined,
+    });
+    const slug = `${b.ascendClassName || b.className || 'build'}-${archetype?.mainSkillName || ''}`
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    downloadReport(html, `upgrade-report-${slug}-${new Date().toISOString().slice(0, 10)}.html`);
+  };
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 font-sans text-[13px]">
       <div className="max-w-7xl mx-auto space-y-8">
         <header className="text-center space-y-3">
-          <h1 className="text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-orange-600 tracking-tight">PoE Optimizer</h1>
-          <p className="text-slate-400 text-lg">Precision Build Analysis & Comparison</p>
+          <div className="flex items-center justify-center gap-4">
+            <img src="/poe-gem.svg" alt="Exile's Lens" className="w-12 h-12 drop-shadow-[0_0_12px_rgba(251,191,36,0.5)]" />
+            <h1 className="text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-orange-500 to-red-600 tracking-tight">Exile's Lens</h1>
+          </div>
+          <p className="text-slate-500 text-sm font-semibold uppercase tracking-[0.2em]">Path of Exile · Build Analysis & Optimization</p>
           <div className="flex items-center justify-center gap-2 pt-1">
             <span className="text-[10px] font-black text-slate-600 uppercase tracking-widest">Pricing league</span>
             {availableLeagues.length > 0 ? (
@@ -282,8 +517,10 @@ export default function Home() {
             ) : (
               <span className="text-[11px] font-black text-slate-500 animate-pulse">Loading…</span>
             )}
-            {divineRate !== 150 && selectedLeague && (
-              <span className="text-[10px] font-mono text-amber-500/60">1 divine = {divineRate}c</span>
+            {selectedLeague && (
+              <span className={`text-[10px] font-mono ${divineRate === 150 ? 'text-red-500/60' : 'text-amber-500/60'}`}>
+                1 div = {divineRate}c{divineRate === 150 ? ' (fallback)' : ''}
+              </span>
             )}
           </div>
         </header>
@@ -386,8 +623,21 @@ export default function Home() {
           </section>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-8 animate-in fade-in duration-700">
-            {/* Reset button */}
-            <div className="lg:col-span-4 flex justify-end">
+            {/* Reset + Share buttons */}
+            <div className="lg:col-span-4 flex justify-end gap-2">
+              <button
+                onClick={handleExportReport}
+                title={reportStillLoading ? 'Prices or Path of Building results are still loading - exporting now leaves some out' : 'Download a report file you can send to a friend'}
+                className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-green-400 hover:text-green-300 bg-green-900/20 hover:bg-green-900/30 border border-green-800/30 rounded-lg transition-colors"
+              >
+                ⬇ Export Report{reportStillLoading ? ' (still loading…)' : ''}
+              </button>
+              <button
+                onClick={copyShareLink}
+                className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-amber-400 hover:text-amber-300 bg-amber-900/20 hover:bg-amber-900/30 border border-amber-800/30 rounded-lg transition-colors"
+              >
+                {copied ? '✓ Copied!' : '⬡ Share Link'}
+              </button>
               <button
                 onClick={handleResetOptimize}
                 className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors"
@@ -401,8 +651,50 @@ export default function Home() {
                 <h3 className="text-amber-500 font-bold uppercase tracking-wider text-[10px] mb-4">Character Info</h3>
                 <div className="space-y-3">
                   <div className="flex justify-between border-b border-slate-800 pb-2"><span className="text-slate-400 uppercase font-black tracking-tighter">Skill</span><span className="text-white font-black truncate max-w-[60%]">{archetype?.mainSkillName}</span></div>
-                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="text-slate-400 uppercase font-black tracking-tighter">Type</span><span className={`font-black tracking-widest ${archetype?.damageType === 'Chaos' ? 'text-purple-400' : 'text-amber-400'}`}>{archetype?.damageType}</span></div>
-                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="text-slate-400 uppercase font-black tracking-tighter">DPS</span><span className="text-white font-mono font-black">{( (archetype?.totalDPS || 0) / 1000000).toFixed(1)}M</span></div>
+                  <div className="border-b border-slate-800 pb-2 space-y-1.5">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400 uppercase font-black tracking-tighter">Type</span>
+                      <span className={`font-black tracking-widest ${archetype?.damageType === 'Chaos' ? 'text-purple-400' : archetype?.damageType === 'Physical' ? 'text-slate-300' : 'text-amber-400'}`}>{archetype?.damageType}</span>
+                    </div>
+                    {archetype?.breakdown && (
+                      <div className="flex gap-0.5 h-1.5 rounded-full overflow-hidden">
+                        {(archetype.breakdown.ele ?? 0) > 0 && <div style={{ width: `${archetype.breakdown.ele}%` }} className="bg-amber-400" />}
+                        {(archetype.breakdown.phys ?? 0) > 0 && <div style={{ width: `${archetype.breakdown.phys}%` }} className="bg-slate-300" />}
+                        {(archetype.breakdown.chaos ?? 0) > 0 && <div style={{ width: `${archetype.breakdown.chaos}%` }} className="bg-purple-400" />}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex justify-between border-b border-slate-800 pb-2">
+                    <span className="text-slate-400 uppercase font-black tracking-tighter">Defense</span>
+                    <span className={`font-black tracking-widest ${archetype?.defenseType === 'ES' ? 'text-blue-400' : archetype?.defenseType === 'Hybrid' ? 'text-teal-400' : 'text-green-400'}`}>{archetype?.defenseType}</span>
+                  </div>
+                  <div className="flex justify-between border-b border-slate-800 pb-2">
+                    <span className="text-slate-400 uppercase font-black tracking-tighter">Style</span>
+                    <div className="flex gap-1 flex-wrap justify-end">
+                      {archetype?.isCrit && <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-yellow-900/30 border border-yellow-700/30 text-yellow-400">Crit</span>}
+                      {archetype?.isMinion && <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-purple-900/30 border border-purple-700/30 text-purple-400">Minion</span>}
+                      {archetype?.isSpell && !archetype?.isMinion && <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-blue-900/30 border border-blue-700/30 text-blue-400">Spell</span>}
+                      {archetype?.isAttack && !archetype?.isMinion && <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Attack</span>}
+                    </div>
+                  </div>
+                  <div className="flex justify-between border-b border-slate-800 pb-2 items-start">
+                    <span className="text-slate-400 uppercase font-black tracking-tighter">DPS</span>
+                    <div className="text-right">
+                      <span className="text-white font-mono font-black">
+                        {(archetype?.totalDPS ?? 0) > 0 ? `${(archetype!.totalDPS / 1_000_000).toFixed(2)}M` : 'N/A'}
+                      </span>
+                      {targetArchetype && targetArchetype.totalDPS > 0 && (
+                        <p className="text-[9px] mt-0.5">
+                          <span className="text-green-400 font-bold">→ {(targetArchetype.totalDPS / 1_000_000).toFixed(2)}M</span>
+                          {(archetype?.totalDPS ?? 0) > 0 && (
+                            <span className="text-slate-600 ml-1">
+                              (+{Math.max(0, (((targetArchetype.totalDPS - archetype!.totalDPS) / archetype!.totalDPS) * 100)).toFixed(0)}%)
+                            </span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -410,15 +702,13 @@ export default function Home() {
                 <div className="bg-slate-900 p-6 rounded-2xl border border-amber-500/30 shadow-xl bg-gradient-to-br from-slate-900 to-amber-900/10">
                   <h3 className="text-amber-500 font-bold uppercase tracking-wider text-[10px] mb-4">Total Improvement Cost</h3>
                   <div className="flex items-baseline gap-2">
-                    <span className="text-3xl font-black text-white">{Math.round(totalImprovementCost).toLocaleString()}</span>
-                    <span className="text-amber-500 font-bold uppercase text-[10px]">Chaos</span>
+                    <span className="text-3xl font-black text-white">{(totalImprovementCost / divineRate).toFixed(1)}</span>
+                    <span className="text-amber-500 font-bold uppercase text-[10px]">Divine Orbs</span>
                   </div>
-                  {totalImprovementCost > divineRate && (
-                    <p className="text-[10px] text-slate-400 mt-1 font-bold">
-                      ≈ {(totalImprovementCost / divineRate).toFixed(1)} Divine Orbs
-                      <span className="text-slate-600 ml-1">({divineRate}c each)</span>
-                    </p>
-                  )}
+                  <p className="text-[10px] text-slate-500 mt-1 font-bold">
+                    ≈ {Math.round(totalImprovementCost).toLocaleString()} chaos
+                    <span className="text-slate-600 ml-1">({divineRate}c / div)</span>
+                  </p>
                 </div>
               )}
               
@@ -449,32 +739,19 @@ export default function Home() {
               )}
 
               <div className="bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-xl">
-                <h3 className="text-amber-500 font-bold uppercase tracking-wider text-[10px] mb-4">Optimization Gaps</h3>
+                <h3 className="text-amber-500 font-bold uppercase tracking-wider text-[10px] mb-1">Optimization Gaps</h3>
+                <p className="text-[9px] text-slate-600 font-bold mb-4">
+                  {swapImpact.status === 'done' ? 'Ranked by power per divine · simulated in your build with Path of Building'
+                    : swapImpact.status === 'pending' ? 'Simulating each upgrade in Path of Building…'
+                    : swapImpact.status === 'error' ? `PoB simulation unavailable: ${swapImpact.error}`
+                    : 'Ranked by how different the target item is'}
+                </p>
                 <div className="space-y-3">
                   {(() => {
-                    const getPriority = (g: typeof gearComparison[0]) => {
-                      const missingCount = g.upgrades.filter(u => u.type === 'Missing').length;
-                      const isTargetUnique = (g.target?.rarity ?? '').toUpperCase() === 'UNIQUE';
-                      // Critical: need a completely different item (empty slot, unique swap, or 4+ missing mods)
-                      if (!g.current || isTargetUnique || missingCount >= 4) return 3;
-                      // Priority: notably different item (2-3 significant missing mods)
-                      if (missingCount >= 2) return 2;
-                      return 1;
-                    };
-                    const budgetChaos = budget * divineRate;
-                    const gapItems = gearComparison
-                      .filter(g => !g.isMatched && g.target)
-                      .filter(g => budget === 0 || !g.target?.estimatedPrice || g.target.estimatedPrice <= budgetChaos)
-                      .sort((a, b) => {
-                        const pd = getPriority(b) - getPriority(a);
-                        if (pd !== 0) return pd;
-                        return (b.target?.estimatedPrice || 0) - (a.target?.estimatedPrice || 0);
-                      });
-                    if (gapItems.length === 0) {
+                    if (rankedGaps.length === 0) {
                       return <p className="text-[11px] text-slate-600 italic">{budget > 0 ? `No upgrades within ${budget} divine.` : 'No gaps detected.'}</p>;
                     }
-                    return gapItems.map((g, idx) => {
-                      const priority = getPriority(g);
+                    return rankedGaps.map(({ gear: g, priority, value }, idx) => {
                       const isTopCritical = idx === 0 && priority === 3;
                       const borderCls = priority === 3 ? 'border-red-600' : priority === 2 ? 'border-amber-500' : 'border-slate-700';
                       const badgeCls = priority === 3
@@ -483,21 +760,70 @@ export default function Home() {
                           ? 'text-amber-400 bg-amber-900/20 border-amber-800/30'
                           : 'text-yellow-600 bg-yellow-900/10 border-yellow-800/20';
                       const badgeLabel = priority === 3 ? 'CRITICAL' : priority === 2 ? 'PRIORITY' : 'UPGRADE';
+                      const priceText = (() => {
+                        const p = g.target?.estimatedPrice;
+                        if (!p || p <= 10) return '';
+                        return p >= divineRate ? `~${(p / divineRate).toFixed(1)} div` : `~${Math.round(p)}c`;
+                      })();
                       return (
                         <div key={idx} className={`p-3 bg-slate-950 rounded-lg border-l-4 ${borderCls}`}>
-                          <div className="flex justify-between items-start mb-1 gap-1 flex-wrap">
-                            <p className="text-[9px] text-slate-500 uppercase font-black shrink-0">{g.slot}</p>
-                            <div className="flex items-center gap-1 flex-wrap justify-end">
+                          {/* Row 1: slot · badges */}
+                          <div className="flex justify-between items-center mb-1">
+                            <p className="text-[9px] text-slate-500 uppercase font-black">{slotLabel(g.slot)}</p>
+                            <div className="flex items-center gap-1 shrink-0">
                               {isTopCritical && (
-                                <span className="text-[8px] font-black uppercase tracking-tight text-red-300 bg-red-900/30 border border-red-800/30 px-1.5 py-0.5 rounded-full">⚠ TOP PRIORITY</span>
+                                <span className="text-[8px] font-black uppercase text-red-300 bg-red-900/30 border border-red-800/30 px-1.5 py-0.5 rounded-full">⚠ TOP</span>
                               )}
-                              <span className={`text-[8px] font-black uppercase tracking-tight border px-1.5 py-0.5 rounded-full ${badgeCls}`}>{badgeLabel}</span>
-                              {g.target?.estimatedPrice && g.target.estimatedPrice > 10 && (
-                                <span className="text-[10px] text-amber-500 font-black">~{Math.round(g.target.estimatedPrice)}c</span>
-                              )}
+                              <span className={`text-[8px] font-black uppercase border px-1.5 py-0.5 rounded-full ${badgeCls}`}>{badgeLabel}</span>
                             </div>
                           </div>
-                          <p className={`text-[11px] font-black ${getRarityColor(g.target?.rarity || '')}`}>{g.target?.name}</p>
+                          {/* Row 2: item name · price */}
+                          <div className="flex justify-between items-baseline gap-2 mb-1">
+                            <p className={`text-[11px] font-black truncate ${getRarityColor(g.target?.rarity || '')}`}>{g.target?.name}</p>
+                            <span className="text-[10px] text-amber-400 font-black shrink-0 min-w-[48px] text-right">{priceText}</span>
+                          </div>
+                          {/* Row 3: PoB-simulated impact of equipping this in your build */}
+                          {(() => {
+                            const entry = swapImpact.bySlot[g.slot];
+                            if (entry?.impact) {
+                              const imp = entry.impact;
+                              const v = value!;
+                              const cls = (x: number) => (x >= 0.5 ? 'text-green-400' : x <= -0.5 ? 'text-red-400' : 'text-slate-500');
+                              return (
+                                <div className="mb-1 space-y-0.5">
+                                  <div className="flex justify-between items-baseline gap-2 text-[10px] font-black">
+                                    <span>
+                                      <span className={cls(imp.dpsPct)}>{formatPct(imp.dpsPct)} DPS</span>
+                                      <span className="text-slate-600"> · </span>
+                                      <span className={cls(imp.ehpPct)}>{formatPct(imp.ehpPct)} EHP</span>
+                                    </span>
+                                    {g.target?.estimatedPrice ? (
+                                      <span className="text-[9px] text-slate-500" title="% power (DPS + EHP) gained per divine spent">
+                                        {v > 0 ? `${v.toFixed(v >= 10 ? 0 : 1)}%/div` : 'no gain'}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {imp.warnings.map(w => (
+                                    <p key={w} className="text-[9px] font-bold text-red-400/80">⚠ {w}</p>
+                                  ))}
+                                </div>
+                              );
+                            }
+                            if (swapImpact.status === 'pending' && g.target?.raw && g.target.type !== 'Jewel') {
+                              return <p className="text-[9px] text-slate-600 font-bold animate-pulse mb-1">Simulating in PoB…</p>;
+                            }
+                            if (entry?.error) {
+                              return <p className="text-[9px] text-slate-600 mb-1" title={entry.error}>PoB couldn't simulate this item</p>;
+                            }
+                            return null;
+                          })()}
+                          {/* Row 4: trade link (URL pre-computed with stat filters) */}
+                          {tradeUrls[g.slot] && (
+                            <a href={tradeUrls[g.slot]} target="_blank" rel="noopener noreferrer"
+                              className="text-[8px] font-black text-blue-400/50 hover:text-blue-400 uppercase tracking-widest transition-colors block">
+                              ↗ Trade
+                            </a>
+                          )}
                         </div>
                       );
                     });
@@ -509,6 +835,19 @@ export default function Home() {
             {/* Main Content */}
             <div className="lg:col-span-3 space-y-12 relative z-10">
               
+              {/* FIND UPGRADES: works with just your own PoB */}
+              {buildData && currentXml && (
+                <FindUpgradesSection
+                  xml={currentXml}
+                  currentItems={analyzedItems}
+                  league={selectedLeague}
+                  divineRate={divineRate}
+                  defaultMaxDivine={budget > 0 ? budget : 5}
+                  results={foundUpgrades}
+                  onResults={setFoundUpgrades}
+                />
+              )}
+
               {/* CURRENT / TARGET BUILD PANELS */}
               {buildData && (
                 <BuildPanel
@@ -533,7 +872,7 @@ export default function Home() {
                   icon="🏆"
                   borderColor="border-purple-900/30"
                   iconBg="bg-purple-600"
-                  items={targetAnalyzedItems}
+                  items={pricedTargetItems}
                   keystones={targetKeystones}
                   isOpen={sections.target}
                   onToggle={() => toggleSection('target')}
@@ -548,6 +887,10 @@ export default function Home() {
                   gearComparison={gearComparison}
                   isOpen={sections.comparison}
                   onToggle={() => toggleSection('comparison')}
+                  tradeUrls={tradeUrls}
+                  divineRate={divineRate}
+                  marketProgress={marketTotal ? { done: marketTotal - marketPending, total: marketTotal } : undefined}
+                  impacts={swapImpact.bySlot}
                 />
               )}
 
@@ -615,11 +958,11 @@ export default function Home() {
                         value={saveName}
                         onChange={e => setSaveName(e.target.value)}
                         onKeyDown={e => {
-                          if (e.key === 'Enter') { save(reversePobString, saveName, 'current'); setSavingSlot(null); setSaveName(''); }
+                          if (e.key === 'Enter') { save(reversePobString, saveName, 'target'); setSavingSlot(null); setSaveName(''); }
                           if (e.key === 'Escape') { setSavingSlot(null); setSaveName(''); }
                         }}
                       />
-                      <button onClick={() => { save(reversePobString, saveName, 'current'); setSavingSlot(null); setSaveName(''); }} className="px-3 py-1.5 text-[10px] font-black uppercase text-purple-400 bg-purple-900/20 border border-purple-800/30 rounded-lg hover:bg-purple-900/40 transition-colors">Save</button>
+                      <button onClick={() => { save(reversePobString, saveName, 'target'); setSavingSlot(null); setSaveName(''); }} className="px-3 py-1.5 text-[10px] font-black uppercase text-purple-400 bg-purple-900/20 border border-purple-800/30 rounded-lg hover:bg-purple-900/40 transition-colors">Save</button>
                     </div>
                   )}
                 </div>
@@ -647,7 +990,20 @@ export default function Home() {
               </section>
             ) : (
               <div className="space-y-6">
-                <div className="flex justify-end">
+                <div className="flex justify-end gap-2">
+                  <button
+                    onClick={copyShareLink}
+                    className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-purple-400 hover:text-purple-300 bg-purple-900/20 hover:bg-purple-900/30 border border-purple-800/30 rounded-lg transition-colors"
+                  >
+                    {copied ? '✓ Copied!' : '⬡ Share Link'}
+                  </button>
+                  <button
+                    onClick={handleExportRoadmap}
+                    title={reverseTreeOrder === 'pending' || !reverseGemPlan ? 'Still ranking passives / loading gem sources: exporting now leaves those out' : 'Download the roadmap as a file you can send to a friend'}
+                    className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-green-400 hover:text-green-300 bg-green-900/20 hover:bg-green-900/30 border border-green-800/30 rounded-lg transition-colors"
+                  >
+                    ⬇ Export Roadmap{reverseTreeOrder === 'pending' || !reverseGemPlan ? ' (still loading…)' : ''}
+                  </button>
                   <button
                     onClick={() => { setReverseAnalyzed(false); setReverseStages([]); }}
                     className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors"
@@ -665,6 +1021,9 @@ export default function Home() {
                     gemGroups={reverseGemGroups}
                     stages={reverseStages}
                     nodeMap={treeNodeMap}
+                    nodeValues={reverseNodeValues}
+                    treeOrder={reverseTreeOrder}
+                    gemPlan={reverseGemPlan}
                   />
                 )}
               </div>
