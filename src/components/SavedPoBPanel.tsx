@@ -2,28 +2,41 @@
 
 import type { SavedPoB } from '@/hooks/useSavedPoBs';
 
-type Props = {
-  current: SavedPoB[];
-  target: SavedPoB[];
-  mode: 'optimize' | 'reverse';
-  onLoadCurrent: (pobString: string) => void;
-  onLoadTarget: (pobString: string) => void;
-  onDeleteCurrent: (id: string) => void;
-  onDeleteTarget: (id: string) => void;
-};
+type Props =
+  | {
+      mode: 'optimize';
+      current: SavedPoB[];
+      target: SavedPoB[];
+      onLoadCurrent: (pobString: string) => void;
+      onLoadTarget: (pobString: string) => void;
+      onDeleteCurrent: (id: string) => void;
+      onDeleteTarget: (id: string) => void;
+      /** Moves a target build to the Reverse Engineer's list. */
+      onMoveTargetToReverse?: (id: string) => void;
+    }
+  | {
+      mode: 'reverse';
+      saved: SavedPoB[];
+      onLoad: (pobString: string) => void;
+      onDelete: (id: string) => void;
+      /** Moves a roadmap build to the Optimize tab's target list. */
+      onMoveToTarget?: (id: string) => void;
+    };
 
 function PoBCard({
   entry,
   onLoad,
   onDelete,
-  loadLabel,
+  onMove,
+  moveTitle,
   borderColor,
   loadColor,
 }: {
   entry: SavedPoB;
   onLoad: () => void;
   onDelete: () => void;
-  loadLabel: string;
+  onMove?: () => void;
+  moveTitle?: string;
   borderColor: string;
   loadColor: string;
 }) {
@@ -39,8 +52,17 @@ function PoBCard({
         onClick={onLoad}
         className={`px-2 py-1 text-[9px] font-black uppercase tracking-tight ${loadColor} rounded-lg transition-colors shrink-0`}
       >
-        {loadLabel}
+        Load
       </button>
+      {onMove && (
+        <button
+          onClick={onMove}
+          className="w-5 h-5 flex items-center justify-center text-slate-600 hover:text-cyan-300 hover:bg-cyan-900/20 rounded-lg transition-colors text-[12px] font-bold shrink-0"
+          title={moveTitle}
+        >
+          ⇄
+        </button>
+      )}
       <button
         onClick={onDelete}
         className="w-5 h-5 flex items-center justify-center text-slate-600 hover:text-red-400 hover:bg-red-900/20 rounded-lg transition-colors text-[13px] font-bold shrink-0"
@@ -52,36 +74,22 @@ function PoBCard({
   );
 }
 
-export default function SavedPoBPanel({
-  current,
-  target,
-  mode,
-  onLoadCurrent,
-  onLoadTarget,
-  onDeleteCurrent,
-  onDeleteTarget,
-}: Props) {
-  const hasAnything = current.length > 0 || target.length > 0;
-  if (!hasAnything) return null;
-
-  if (mode === 'reverse') {
-    // Merge both lists, newest first, with a single Load action
-    const all = [
-      ...current.map(e => ({ ...e, slot: 'current' as const })),
-      ...target.map(e => ({ ...e, slot: 'target' as const })),
-    ].sort((a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime());
-
+export default function SavedPoBPanel(props: Props) {
+  if (props.mode === 'reverse') {
+    const { saved, onLoad, onDelete, onMoveToTarget } = props;
+    if (!saved.length) return null;
     return (
       <div className="space-y-3 pt-4 border-t border-slate-800">
-        <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Saved PoBs</p>
+        <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Saved Roadmap Builds</p>
         <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-          {all.map(entry => (
+          {saved.map(entry => (
             <PoBCard
-              key={`${entry.slot}-${entry.id}`}
+              key={entry.id}
               entry={entry}
-              onLoad={() => entry.slot === 'current' ? onLoadCurrent(entry.pobString) : onLoadTarget(entry.pobString)}
-              onDelete={() => entry.slot === 'current' ? onDeleteCurrent(entry.id) : onDeleteTarget(entry.id)}
-              loadLabel="Load"
+              onLoad={() => onLoad(entry.pobString)}
+              onDelete={() => onDelete(entry.id)}
+              onMove={onMoveToTarget && (() => onMoveToTarget(entry.id))}
+              moveTitle="Move to the Optimize tab's Target Builds"
               borderColor="border-purple-900/30 hover:border-purple-800/50"
               loadColor="text-purple-400 bg-purple-900/20 border border-purple-800/30 hover:bg-purple-900/40"
             />
@@ -90,6 +98,9 @@ export default function SavedPoBPanel({
       </div>
     );
   }
+
+  const { current, target, onLoadCurrent, onLoadTarget, onDeleteCurrent, onDeleteTarget, onMoveTargetToReverse } = props;
+  if (!current.length && !target.length) return null;
 
   // Optimize mode: two columns, one per slot
   return (
@@ -110,7 +121,6 @@ export default function SavedPoBPanel({
                   entry={entry}
                   onLoad={() => onLoadCurrent(entry.pobString)}
                   onDelete={() => onDeleteCurrent(entry.id)}
-                  loadLabel="Load"
                   borderColor="border-amber-900/25 hover:border-amber-800/40"
                   loadColor="text-amber-400 bg-amber-900/20 border border-amber-800/30 hover:bg-amber-900/40"
                 />
@@ -132,7 +142,8 @@ export default function SavedPoBPanel({
                   entry={entry}
                   onLoad={() => onLoadTarget(entry.pobString)}
                   onDelete={() => onDeleteTarget(entry.id)}
-                  loadLabel="Load"
+                  onMove={onMoveTargetToReverse && (() => onMoveTargetToReverse(entry.id))}
+                  moveTitle="Move to the Reverse Engineer's saved builds"
                   borderColor="border-purple-900/25 hover:border-purple-800/40"
                   loadColor="text-purple-400 bg-purple-900/20 border border-purple-800/30 hover:bg-purple-900/40"
                 />

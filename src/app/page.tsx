@@ -33,7 +33,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<'optimize' | 'reverse'>('optimize');
 
   // ── Saved PoB management ─────────────────────────────────────────────────
-  const { current: savedCurrent, target: savedTarget, save, remove } = useSavedPoBs();
+  const { current: savedCurrent, target: savedTarget, reverse: savedReverse, save, remove, move } = useSavedPoBs();
   const [savingSlot, setSavingSlot] = useState<'current' | 'target' | 'reverse' | null>(null);
   const [saveName, setSaveName] = useState('');
 
@@ -640,6 +640,7 @@ export default function Home() {
               onLoadTarget={str => setTargetPobString(str)}
               onDeleteCurrent={id => remove(id, 'current')}
               onDeleteTarget={id => remove(id, 'target')}
+              onMoveTargetToReverse={id => move(id, 'target', 'reverse')}
             />
           </section>
         ) : (
@@ -979,11 +980,11 @@ export default function Home() {
                         value={saveName}
                         onChange={e => setSaveName(e.target.value)}
                         onKeyDown={e => {
-                          if (e.key === 'Enter') { save(reversePobString, saveName, 'target'); setSavingSlot(null); setSaveName(''); }
+                          if (e.key === 'Enter') { save(reversePobString, saveName, 'reverse'); setSavingSlot(null); setSaveName(''); }
                           if (e.key === 'Escape') { setSavingSlot(null); setSaveName(''); }
                         }}
                       />
-                      <button onClick={() => { save(reversePobString, saveName, 'target'); setSavingSlot(null); setSaveName(''); }} className="px-3 py-1.5 text-[10px] font-black uppercase text-purple-400 bg-purple-900/20 border border-purple-800/30 rounded-lg hover:bg-purple-900/40 transition-colors">Save</button>
+                      <button onClick={() => { save(reversePobString, saveName, 'reverse'); setSavingSlot(null); setSaveName(''); }} className="px-3 py-1.5 text-[10px] font-black uppercase text-purple-400 bg-purple-900/20 border border-purple-800/30 rounded-lg hover:bg-purple-900/40 transition-colors">Save</button>
                     </div>
                   )}
                 </div>
@@ -1000,13 +1001,11 @@ export default function Home() {
                   {reverseLoading ? 'Analyzing...' : 'Generate Leveling Roadmap'}
                 </button>
                 <SavedPoBPanel
-                  current={savedCurrent}
-                  target={savedTarget}
                   mode="reverse"
-                  onLoadCurrent={str => setReversePobString(str)}
-                  onLoadTarget={str => setReversePobString(str)}
-                  onDeleteCurrent={id => remove(id, 'current')}
-                  onDeleteTarget={id => remove(id, 'target')}
+                  saved={savedReverse}
+                  onLoad={str => setReversePobString(str)}
+                  onDelete={id => remove(id, 'reverse')}
+                  onMoveToTarget={id => move(id, 'reverse', 'target')}
                 />
               </section>
             ) : (

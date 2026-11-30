@@ -9,11 +9,13 @@ export type SavedPoB = {
   savedAt: string;
 };
 
-export type PoBSlot = 'current' | 'target';
+/** current / target: the Optimize tab's two lists. reverse: the Reverse Engineer tab's own list. */
+export type PoBSlot = 'current' | 'target' | 'reverse';
 
 const KEYS: Record<PoBSlot, string> = {
   current: 'poe-optimizer-saved-current',
   target:  'poe-optimizer-saved-target',
+  reverse: 'poe-optimizer-saved-reverse',
 };
 
 function load(slot: PoBSlot): SavedPoB[] {
@@ -27,14 +29,22 @@ function persist(slot: PoBSlot, entries: SavedPoB[]) {
   try { localStorage.setItem(KEYS[slot], JSON.stringify(entries)); } catch {}
 }
 
+type Lists = Record<PoBSlot, SavedPoB[]>;
+
 export function useSavedPoBs() {
-  const [current, setCurrent] = useState<SavedPoB[]>([]);
-  const [target, setTarget]   = useState<SavedPoB[]>([]);
+  const [lists, setLists] = useState<Lists>({ current: [], target: [], reverse: [] });
 
   useEffect(() => {
-    setCurrent(load('current'));
-    setTarget(load('target'));
+    setLists({ current: load('current'), target: load('target'), reverse: load('reverse') });
   }, []);
+
+  const update = (slot: PoBSlot, fn: (prev: SavedPoB[]) => SavedPoB[]) => {
+    setLists(prev => {
+      const next = fn(prev[slot]);
+      persist(slot, next);
+      return { ...prev, [slot]: next };
+    });
+  };
 
   const save = (pobString: string, name: string, slot: PoBSlot) => {
     if (!pobString.trim()) return;
@@ -44,22 +54,18 @@ export function useSavedPoBs() {
       pobString: pobString.trim(),
       savedAt: new Date().toISOString(),
     };
-    const setter = slot === 'current' ? setCurrent : setTarget;
-    setter(prev => {
-      const updated = [entry, ...prev];
-      persist(slot, updated);
-      return updated;
-    });
+    update(slot, prev => [entry, ...prev]);
   };
 
-  const remove = (id: string, slot: PoBSlot) => {
-    const setter = slot === 'current' ? setCurrent : setTarget;
-    setter(prev => {
-      const updated = prev.filter(s => s.id !== id);
-      persist(slot, updated);
-      return updated;
-    });
+  const remove = (id: string, slot: PoBSlot) => update(slot, prev => prev.filter(s => s.id !== id));
+
+  /** Moves a saved PoB to another list (e.g. a roadmap build saved under Optimize's targets). */
+  const move = (id: string, from: PoBSlot, to: PoBSlot) => {
+    const entry = lists[from].find(s => s.id === id);
+    if (!entry || from === to) return;
+    update(from, prev => prev.filter(s => s.id !== id));
+    update(to, prev => [entry, ...prev.filter(s => s.id !== id)]);
   };
 
-  return { current, target, save, remove };
+  return { current: lists.current, target: lists.target, reverse: lists.reverse, save, remove, move };
 }
