@@ -126,6 +126,7 @@ export function buildRoadmapHtml(d: RoadmapData): string {
     </div>
     ${s.labNote ? `<p class="small prio-t">${esc(s.labNote)}</p>` : ''}
     ${stageReminders(i, d.choices).map(r => `<p class="small">⚑ ${esc(r)}</p>`).join('')}
+    ${d.levellingPob?.stages[i]?.stats ? `<p class="small muted">In Path of Building at level ${d.levellingPob.stages[i].level ?? '?'}: <b>${Math.round(d.levellingPob.stages[i].stats!.Life ?? 0).toLocaleString()}</b> life, <b>${Math.round(d.levellingPob.stages[i].stats!.CombinedDPS ?? 0).toLocaleString()}</b> DPS${i < 3 ? ' (levelling uniques + a plain weapon, no rares: a floor)' : ' (finished gear)'}.</p>` : ''}
     ${d.levellingPob?.stages[i]?.url ? `<p class="small"><a href="${esc(d.levellingPob.stages[i].url!)}">Open this stage's tree on pathofexile.com</a></p>` : ''}
     ${gems}
     <h3>Passives <span class="muted small" style="text-transform:none;letter-spacing:0">(+${s.newNodeIds.length} points, ${s.cumulativeNodeIds.length} total)</span></h3>
@@ -185,7 +186,7 @@ export function buildRoadmapHtml(d: RoadmapData): string {
   const pobCode = d.levellingPob?.code ? `
   <section>
     <h2>Levelling PoB</h2>
-    <p class="note">Every stage below as a loadout in Path of Building (passive tree + gem setup with the gem levels you'd have then). Copy the code, then in Path of Building: Import/Export Build → Import from code, and switch stages with the Loadout dropdown. Gear is the finished build's, so damage and life there are higher than you'll have.</p>
+    <p class="note">Every stage below as a loadout in Path of Building (passive tree + gem setup with the gem levels you'd have then). Copy the code, then in Path of Building: Import/Export Build → Import from code, and switch stages with the Loadout dropdown. Campaign stages use levelling uniques and a plain weapon; from maps on, the finished gear. Set the character level to the stage's to match the numbers on each stage.</p>
     <textarea readonly style="width:100%;height:90px;background:#0b0f17;color:#cbd5e1;border:1px solid var(--line);border-radius:10px;padding:8px;font:11px ui-monospace,monospace;word-break:break-all">${esc(d.levellingPob.code)}</textarea>
   </section>` : '';
 

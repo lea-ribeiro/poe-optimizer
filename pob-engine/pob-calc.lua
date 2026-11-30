@@ -227,7 +227,66 @@ if job.mode == "levelling" then
 		return out
 	end
 
-	local specs, sets, report = {}, {}, {}
+	-- ── Gear per stage ──
+	-- Campaign stages (stage.gear set): the build's levelling uniques plus plain weapon bases of the
+	-- build's weapon types, for the stage's level. Later stages: the finished build's gear.
+	local its, cfg = build.itemsTab, build.configTab
+	local origItemSet = its.activeItemSet
+	local function uniqueRaw(name)
+		for _, list in pairs(data.uniques or {}) do
+			for _, raw in pairs(list) do
+				if type(raw) == "string" and raw:match("^([^\r\n]+)") == name then return raw end
+			end
+		end
+	end
+	-- Best plain base of the same weapon type the build uses in that slot, usable at this level.
+	local function plainBase(slotName, level)
+		local cur = origItemSet[slotName] and its.items[origItemSet[slotName].selItemId]
+		if not cur or not cur.base or not cur.base.weapon and cur.base.type ~= "Shield" and cur.base.type ~= "Quiver" then return nil end
+		local best, bestScore
+		for name, base in pairs(data.itemBases) do
+			if base.type == cur.base.type and base.subType == cur.base.subType and not base.hidden
+				and ((base.req and base.req.level) or 1) <= level then
+				local w = base.weapon
+				local score = ((base.req and base.req.level) or 1) * 1000 + (w and ((w.PhysicalMin or 0) + (w.PhysicalMax or 0)) * (w.AttackRateBase or 1) or 0)
+				if not bestScore or score > bestScore then best, bestScore = name, score end
+			end
+		end
+		return best and ("Rarity: NORMAL\n" .. best)
+	end
+	local function equip(itemSet, slotName, raw, rarity)
+		local item = new("Item"):Item(raw, rarity)
+		if not item.base then return false end
+		its:AddItem(item, true)
+		itemSet[slotName] = { selItemId = item.id }
+		return true
+	end
+	local function stageItemSet(stage, title)
+		local itemSet = its:NewItemSet()
+		itemSet.title = title
+		if stage.gear then
+			local used = {}
+			for slotName, name in pairs(stage.gear.uniques or {}) do
+				local raw = uniqueRaw(name)
+				if raw and equip(itemSet, slotName, raw, "UNIQUE") then used[slotName] = true end
+			end
+			for _, slotName in ipairs({ "Weapon 1", "Weapon 2" }) do
+				-- A one-handed levelling unique in Weapon 1 still leaves room for the build's off-hand.
+				if not used[slotName] then
+					local raw = plainBase(slotName, stage.level)
+					if raw then equip(itemSet, slotName, raw, "NORMAL") end
+				end
+			end
+		else
+			for slotName, v in pairs(origItemSet) do
+				if type(v) == "table" and v.selItemId then itemSet[slotName] = copyTable(v) end
+			end
+			itemSet.useSecondWeaponSet = origItemSet.useSecondWeaponSet
+		end
+		return itemSet
+	end
+
+	local specs, sets, itemSets, report = {}, {}, {}, {}
 	for _, stage in ipairs(job.stages or {}) do
 		local missing = {}
 		local spec, set
@@ -245,7 +304,10 @@ if job.mode == "levelling" then
 			for id, ov in pairs(orig.hashOverrides or {}) do if wanted[id] then overrides[id] = copyTable(ov) end end
 			spec:ImportFromNodeList(nil, orig.curClassId, orig.curAscendClassId, orig.curSecondaryAscendClassId,
 				hashList, overrides, masteries, orig.treeVersion)
-			for nodeId, itemId in pairs(orig.jewels or {}) do if wanted[nodeId] then spec.jewels[nodeId] = itemId end end
+			-- Jewels are endgame gear too: campaign stages leave the sockets empty.
+			if not stage.gear then
+				for nodeId, itemId in pairs(orig.jewels or {}) do if wanted[nodeId] then spec.jewels[nodeId] = itemId end end
+			end
 
 			set = st:NewSkillSet()
 			for gi, group in ipairs(origGroups) do
@@ -281,8 +343,11 @@ if job.mode == "levelling" then
 			end
 		end
 		spec.title, set.title = stage.title, stage.title
+		local itemSet = stage.final and origItemSet or stageItemSet(stage, stage.title)
+		itemSet.title = stage.title
 		table.insert(specs, spec)
 		table.insert(sets, set)
+		table.insert(itemSets, itemSet)
 		table.insert(report, { title = stage.title, missing = missing })
 	end
 
@@ -294,18 +359,26 @@ if job.mode == "levelling" then
 		table.insert(st.skillSetOrderList, set.id)
 	end
 	build.mainSocketGroup = 1
-	-- One item set and one config set, so PoB pairs each tree with its skill set as a loadout.
-	local its, cfg = build.itemsTab, build.configTab
-	its.itemSetOrderList = { its.activeItemSetId }
+	-- One item set per stage (same titles) and one config set, so PoB pairs them up as loadouts.
+	its.itemSets, its.itemSetOrderList = {}, {}
+	for _, itemSet in ipairs(itemSets) do
+		its.itemSets[itemSet.id] = itemSet
+		table.insert(its.itemSetOrderList, itemSet.id)
+	end
 	cfg.configSetOrderList = { cfg.activeConfigSetId }
+	local finalLevel = build.characterLevel
 
 	-- Load every stage the way PoB would and record what it makes of it.
 	for i, set in ipairs(sets) do
 		tt:SetActiveSpec(i)
 		st:SetActiveSkillSet(set.id)
+		its:SetActiveItemSet(itemSets[i].id)
+		-- Stats at the end of the stage: its character level, gear and gem levels.
+		build.characterLevel = job.stages[i].level or finalLevel
 		build.buildFlag = true
 		runCallback("OnFrame")
 		local r = report[i]
+		r.level = build.characterLevel
 		r.points = select(1, tt.specList[i]:CountAllocNodes())
 		r.url = tt.specList[i]:EncodeURL("https://www.pathofexile.com/passive-skill-tree/")
 		local ok, res = pcall(function() return pick(build.calcsTab:GetMiscCalculator()({})) end)
@@ -316,6 +389,8 @@ if job.mode == "levelling" then
 	end
 	tt:SetActiveSpec(1)
 	st:SetActiveSkillSet(sets[1].id)
+	its:SetActiveItemSet(itemSets[1].id)
+	build.characterLevel = finalLevel
 	build.buildFlag = true
 	runCallback("OnFrame")
 	io.write("@@RESULT " .. dkjson.encode({ xml = build:SaveDB("code"), stages = report }) .. "\n")

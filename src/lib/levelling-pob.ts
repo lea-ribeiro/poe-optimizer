@@ -6,12 +6,15 @@
 import type { ReverseStage } from './tree-engine';
 import { GEM_STAGES, type GemPlan } from './gem-plan';
 import type { PobStats } from './server/pob-engine';
+import { levellingGear } from './levelling-tips';
 
 export type LevellingStageCheck = {
   title: string;
   /** pathofexile.com passive tree link for this stage. */
   url?: string;
   points?: number;
+  /** Character level the stats were calculated at. */
+  level?: number;
   /** Gem names PoB didn't recognise (left out of that stage). */
   missing: string[];
   mainGems: string[];
@@ -26,6 +29,7 @@ export function stageTitle(stage: ReverseStage, i: number) {
 
 export async function fetchLevellingPob(xml: string, mainSkill: string, stages: ReverseStage[], plan: GemPlan, buildLevel: number): Promise<LevellingPob> {
   const last = stages.length - 1;
+  const gear = levellingGear(plan.mainSkill?.tags);
   const body = {
     xml,
     mainSkill,
@@ -40,6 +44,8 @@ export async function fetchLevellingPob(xml: string, mainSkill: string, stages: 
         links: gs.links,
         keepQuality: i >= 3,
         final: i === last,
+        // Campaign stages: levelling uniques + plain weapon bases instead of the finished gear.
+        ...(i < 3 ? { gear: { uniques: gear } } : {}),
         nodes: stage.cumulativeNodeIds.filter(id => /^\d+$/.test(id)),
         main: links ? links.use.map(x => x.gem.name) : [],
         gems: plan.stageGems[i] ?? {},

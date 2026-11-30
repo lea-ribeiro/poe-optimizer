@@ -77,3 +77,22 @@ export function levellingUniquesFor(tags: string[] | undefined): LevellingUnique
     .filter(u => u.for.every(t => have.has(t)))
     .map(({ name, slot, why }) => ({ name, slot, why }));
 }
+
+/** Path of Building slot for each levelling unique's item class. */
+const POB_SLOT: Record<string, string> = {
+  'Body Armour': 'Body Armour', Helmet: 'Helmet', Boots: 'Boots', Gloves: 'Gloves',
+  Ring: 'Ring 1', Amulet: 'Amulet', Belt: 'Belt', Wand: 'Weapon 1', Bow: 'Weapon 1',
+};
+
+/**
+ * Levelling uniques per Path of Building slot for the levelling PoB's campaign stages. The list is
+ * ordered general → specific, so a skill-specific pick (Bones of Ullr) replaces a general one (Wanderlust).
+ */
+export function levellingGear(tags: string[] | undefined): Record<string, string> {
+  const gear: Record<string, string> = {};
+  for (const u of levellingUniquesFor(tags)) {
+    const slot = POB_SLOT[u.slot];
+    if (slot) gear[slot] = u.name;
+  }
+  return gear;
+}

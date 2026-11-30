@@ -272,7 +272,11 @@ export function generateBFSTreeRoadmap(pobData: any, nodeMap: TreeNodeMap, nodeV
   const ascEntryId = classAscIds.find(id =>
     (nodeMap[id]?.out ?? []).some(nid => !classAscSet.has(nid))
   ) ?? classAscIds[0] ?? null;
-  const orderedClassAsc = ascEntryId
+  // With Path of Building's values, take the most valuable ascendancy notable (and its path)
+  // first, starting from the ascendancy's start node; otherwise nearest-first.
+  const orderedClassAsc = nodeValues && gatewayId
+    ? valueAllocatedOrder(gatewayId, classAscSet, nodeMap, nodeValues)
+    : ascEntryId
     ? bfsAllocatedOrder(ascEntryId, classAscSet, nodeMap)
     : classAscIds;
 

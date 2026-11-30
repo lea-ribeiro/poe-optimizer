@@ -92,20 +92,52 @@ function runEngine<T>(job: Record<string, unknown>, shape: (parsed: any) => T): 
 // dkjson encodes an empty Lua table as {} rather than []
 const asArray = (v: unknown) => (Array.isArray(v) ? v : []);
 
+// ── Disk cache for the roadmap runs ──────────────────────────────────────────
+// Passive values and the levelling PoB depend only on the build, so re-opening a build you looked at
+// before is instant (and survives restarts). Item swaps/trade queries change constantly: memory only.
+const DISK_MODES = new Set(['nodepower', 'levelling']);
+const DISK_DIR = path.join(process.cwd(), '.cache', 'pob-engine');
+const DISK_MAX = 60;
+
+function diskGet(job: Record<string, unknown>, key: string): unknown {
+  if (!DISK_MODES.has(String(job.mode))) return undefined;
+  try { return JSON.parse(fs.readFileSync(path.join(DISK_DIR, key + '.json'), 'utf8')); } catch { return undefined; }
+}
+
+function diskSet(job: Record<string, unknown>, key: string, result: unknown) {
+  if (!DISK_MODES.has(String(job.mode))) return;
+  try {
+    fs.mkdirSync(DISK_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DISK_DIR, key + '.json'), JSON.stringify(result));
+    // Keep the newest DISK_MAX entries.
+    const files = fs.readdirSync(DISK_DIR)
+      .map(f => ({ f, t: fs.statSync(path.join(DISK_DIR, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const { f } of files.slice(DISK_MAX)) fs.rmSync(path.join(DISK_DIR, f), { force: true });
+  } catch { /* best effort */ }
+}
+
 function cachedRun<T>(job: Record<string, unknown>, shape: (parsed: any) => T): Promise<T> {
   const status = engineStatus();
   if (!status.ok) return Promise.reject(new EngineUnavailableError(status.reason));
 
-  // The script's mtime is part of the key so editing pob-calc.lua never serves stale results.
-  let scriptVersion = '';
-  try { scriptVersion = String(fs.statSync(path.join(ENGINE_DIR, 'pob-calc.lua')).mtimeMs); } catch { /* engineStatus covers it */ }
-  const key = crypto.createHash('sha1').update(scriptVersion).update(JSON.stringify(job)).digest('hex');
-  const hit = cache.get(key);
-  if (hit) return Promise.resolve(hit as T);
+  // The script's and PoB's own versions are part of the key, so editing pob-calc.lua or updating
+  // Path of Building never serves stale results.
+  const mtime = (f: string) => { try { return String(fs.statSync(f).mtimeMs); } catch { return ''; } };
+  const key = crypto.createHash('sha1')
+    .update(mtime(path.join(ENGINE_DIR, 'pob-calc.lua')))
+    .update(mtime(path.join(POB_DIR, 'manifest.xml')))
+    .update(JSON.stringify(job)).digest('hex');
+  const hit = cache.get(key) ?? diskGet(job, key);
+  if (hit) {
+    cache.set(key, hit);
+    return Promise.resolve(hit as T);
+  }
 
   const run = chain.then(() => runEngine(job, shape)).then(result => {
     cache.set(key, result);
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+    diskSet(job, key, result);
     return result;
   });
   chain = run.catch(() => {});
@@ -142,8 +174,10 @@ export type LevellingStageJob = {
   main: string[];
   gems: Record<string, string>;
   extra?: { label: string; gems: string[] };
+  /** Campaign gear: PoB slot → unique name (plus plain weapon bases); omitted = the build's own gear. */
+  gear?: { uniques: Record<string, string> };
 };
-export type LevellingStageReport = { title: string; url?: string; points?: number; missing: string[]; mainGems: string[]; stats?: PobStats };
+export type LevellingStageReport = { title: string; url?: string; points?: number; level?: number; missing: string[]; mainGems: string[]; stats?: PobStats };
 
 /**
  * A levelling version of the build: one passive tree + skill set per roadmap stage (same titles, so

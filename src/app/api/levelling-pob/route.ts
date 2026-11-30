@@ -24,6 +24,8 @@ export async function POST(request: NextRequest) {
         Array.isArray(s.main) && s.main.length <= 12 && s.main.every(g => okText(g)) &&
         s.gems && typeof s.gems === 'object' && Object.keys(s.gems).length <= 200 &&
         Object.entries(s.gems).every(([k, v]) => okText(k) && okText(v)) &&
+        (!s.gear || (s.gear.uniques && typeof s.gear.uniques === 'object' && Object.keys(s.gear.uniques).length <= 12 &&
+          Object.entries(s.gear.uniques).every(([k, v]) => okText(k, 40) && okText(v, 80)))) &&
         (!s.extra || (okText(s.extra.label) && Array.isArray(s.extra.gems) && s.extra.gems.length <= 6 && s.extra.gems.every(g => okText(g)))));
     if (!valid) return NextResponse.json({ error: 'bad stage list' }, { status: 400 });
 

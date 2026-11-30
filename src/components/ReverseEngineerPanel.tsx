@@ -14,6 +14,8 @@ import { stageReminders, levellingUniquesFor, type BuildChoices } from '@/lib/le
 
 export type LevellingPobState = { status: 'idle' | 'building' | 'ready' | 'error'; data?: LevellingPob; error?: string };
 
+const fmtNum = (n?: number) => (n === undefined ? '?' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Math.round(n).toLocaleString());
+
 function LevellingPobCard({ state }: { state?: LevellingPobState }) {
   const [copied, setCopied] = useState(false);
   if (!state || state.status === 'idle') return null;
@@ -26,12 +28,30 @@ function LevellingPobCard({ state }: { state?: LevellingPobState }) {
       <div className="space-y-1 max-w-2xl">
         <h3 className="text-sm font-black text-green-400 uppercase tracking-widest">Levelling PoB</h3>
         <p className="text-[11px] text-slate-400">
-          This build rewritten for levelling: one loadout per stage below (passive tree + gem setup with the gem levels you&apos;d have
-          then). In Path of Building: Import/Export Build → Import from code, then switch stages with the Loadout dropdown at the top.
-          Gear is the goal build&apos;s, so damage and life numbers there are higher than you&apos;ll have.
+          This build rewritten for levelling: one loadout per stage below (passive tree, gem setup with the gem levels you&apos;d have
+          then, and gear: levelling uniques for the campaign, the finished gear from maps on). In Path of Building: Import/Export
+          Build → Import from code, then switch stages with the Loadout dropdown at the top. The character level there stays at the
+          finished build&apos;s; set it to the stage&apos;s level to match the numbers below.
         </p>
         {state.status === 'building' && <p className="text-[11px] text-green-300 font-bold animate-pulse">Path of Building is writing the stages…</p>}
         {state.status === 'error' && <p className="text-[11px] text-red-400 font-bold">Couldn&apos;t build it: {state.error}</p>}
+        {state.data && state.data.stages.some(s => s.stats) && (
+          <div className="pt-2 space-y-1">
+            <div className="flex flex-wrap gap-2">
+              {state.data.stages.map((s, i) => s.stats && (
+                <span key={s.title} className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px]">
+                  <span className="text-slate-500 font-bold">Stage {i + 1}{s.level ? ` · lvl ${s.level}` : ''}:</span>{' '}
+                  <span className="text-red-300 font-bold">{fmtNum(s.stats.Life)} life</span>{' · '}
+                  <span className="text-amber-300 font-bold">{fmtNum(s.stats.CombinedDPS)} DPS</span>
+                </span>
+              ))}
+            </div>
+            <p className="text-[10px] text-slate-500">
+              Stages 1–3 use only the levelling uniques below and a plain white weapon, no rares: treat them as a floor, the gear you
+              find adds on top. Stages 4–5 use the finished build&apos;s gear.
+            </p>
+          </div>
+        )}
         {state.data && state.data.stages.some(s => s.missing.length) && (
           <p className="text-[10px] text-amber-400/80">
             Left out (Path of Building didn&apos;t recognise): {[...new Set(state.data.stages.flatMap(s => s.missing))].join(', ')}
