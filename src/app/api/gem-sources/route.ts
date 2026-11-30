@@ -14,9 +14,11 @@ const CACHE_FILE = path.join(process.cwd(), '.cache', 'gem-sources.json');
 const TTL = 7 * 24 * 60 * 60 * 1000;
 
 export type GemReward = { act: number; quest: string; npc?: string; classes: string[] | null };
-export type GemSource = { reqLevel?: number; quest: GemReward[]; vendor: GemReward[] };
+export type GemSource = { name?: string; reqLevel?: number; tags?: string[]; quest: GemReward[]; vendor: GemReward[] };
 
-let memory: { ts: number; gems: Record<string, GemSource> } | null = null;
+// Bump when the cached shape changes so old disk caches get rebuilt.
+const CACHE_VERSION = 3;
+let memory: { v?: number; ts: number; gems: Record<string, GemSource> } | null = null;
 
 const decode = (s: string) => s.replace(/&#0?39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 
@@ -37,13 +39,14 @@ async function cargo(table: string, fields: string, where?: string) {
 }
 
 async function build(): Promise<Record<string, GemSource>> {
-  const [quests, vendors, items] = await Promise.all([
+  const [quests, vendors, items, skills] = await Promise.all([
     cargo('quest_rewards', '_pageName=page,act,quest,classes'),
     cargo('vendor_rewards', '_pageName=page,act,quest,npc,classes'),
     cargo('items', 'name,required_level', 'class IN ("Skill Gem","Support Gem")'),
+    cargo('skill_gems', '_pageName=page,gem_tags'),
   ]);
   const gems: Record<string, GemSource> = {};
-  const get = (name: string) => (gems[decode(name).toLowerCase()] ??= { quest: [], vendor: [] });
+  const get = (name: string) => (gems[decode(name).toLowerCase()] ??= { name: decode(name), quest: [], vendor: [] });
   const reward = (r: any): GemReward => ({
     act: Number(r.act) || 0,
     quest: decode(r.quest || ''),
@@ -58,20 +61,25 @@ async function build(): Promise<Record<string, GemSource>> {
     const g = get(r.name);
     if (lvl > 0 && (g.reqLevel === undefined || lvl < g.reqLevel)) g.reqLevel = lvl;
   }
+  // Gem tags ("Spell,Projectile,Cold"): used to pick a levelling skill like the main skill.
+  for (const r of skills) {
+    const g = r.page && gems[decode(r.page).toLowerCase()];
+    if (g && r['gem tags']) g.tags = String(r['gem tags']).split(',').map((t: string) => t.trim()).filter(Boolean);
+  }
   return gems;
 }
 
 export async function GET() {
-  if (memory && Date.now() - memory.ts < TTL) return NextResponse.json({ gems: memory.gems });
+  if (memory && memory.v === CACHE_VERSION && Date.now() - memory.ts < TTL) return NextResponse.json({ gems: memory.gems });
   let disk: typeof memory = null;
   try { disk = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')); } catch { /* no cache yet */ }
-  if (disk && Date.now() - disk.ts < TTL) {
+  if (disk && disk.v === CACHE_VERSION && Date.now() - disk.ts < TTL) {
     memory = disk;
     return NextResponse.json({ gems: disk.gems });
   }
   try {
     const gems = await build();
-    memory = { ts: Date.now(), gems };
+    memory = { v: CACHE_VERSION, ts: Date.now(), gems };
     try {
       fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
       fs.writeFileSync(CACHE_FILE, JSON.stringify(memory));

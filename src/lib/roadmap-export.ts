@@ -10,6 +10,8 @@ import type { GemGroup } from './gem-analyzer';
 import type { BuildItem } from './item-analyzer';
 import { REPORT_CSS, esc } from './report-export';
 import { slotLabel } from './slot-labels';
+import type { LevellingPob } from './levelling-pob';
+import { stageReminders, levellingUniquesFor, type BuildChoices } from './levelling-tips';
 
 export type RoadmapData = {
   generatedAt: Date;
@@ -25,6 +27,8 @@ export type RoadmapData = {
   nodeValues?: Record<string, number> | null;
   gemPlan?: GemPlan | null;
   gemGroups: GemGroup[];
+  choices?: BuildChoices | null;
+  levellingPob?: LevellingPob | null;
   uniques: BuildItem[];
   divineRate: number;
 };
@@ -111,7 +115,7 @@ export function buildRoadmapHtml(d: RoadmapData): string {
     const gems = g ? `
       <h3>Main skill links</h3>
       <div class="chips">${g.use.map(x => chip(x.gem, x.insteadOf)).join('') || '<span class="muted small">None of the main skill gems yet: level with another skill.</span>'}</div>
-      ${i === 0 && plan?.mainSkill?.reqLevel && plan.mainSkill.reqLevel > 4 ? `<p class="small prio-t">${esc(plan.mainSkill.name)} needs level ${plan.mainSkill.reqLevel}${plan.mainSkill.act ? ` (Act ${plan.mainSkill.act})` : ''}: level with an early skill of the same type until then.</p>` : ''}
+      ${i === 0 && plan?.levelling ? `<p class="small prio-t">Level with <b>${esc(plan.levelling.skill.name)}</b> (${esc(plan.levelling.skill.how)})${plan.levelling.supports.length ? ` linked to ${esc(plan.levelling.supports.map(x => x.name).join(' + '))}` : ''}, and switch to ${esc(plan.mainSkill?.name ?? 'the main skill')} at ${esc(plan.levelling.switchAt)}.</p>` : ''}
       ${g.later.length ? `<p class="small muted">Later: ${esc(g.later.map(x => `${x.gem.name} (${x.reason})`).join(' · '))}</p>` : ''}` : '';
     return `
   <article class="card">
@@ -121,6 +125,8 @@ export function buildRoadmapHtml(d: RoadmapData): string {
       <span class="price">${esc(s.levelRange)}</span>
     </div>
     ${s.labNote ? `<p class="small prio-t">${esc(s.labNote)}</p>` : ''}
+    ${stageReminders(i, d.choices).map(r => `<p class="small">⚑ ${esc(r)}</p>`).join('')}
+    ${d.levellingPob?.stages[i]?.url ? `<p class="small"><a href="${esc(d.levellingPob.stages[i].url!)}">Open this stage's tree on pathofexile.com</a></p>` : ''}
     ${gems}
     <h3>Passives <span class="muted small" style="text-transform:none;letter-spacing:0">(+${s.newNodeIds.length} points, ${s.cumulativeNodeIds.length} total)</span></h3>
     <div class="cols">
@@ -168,6 +174,23 @@ export function buildRoadmapHtml(d: RoadmapData): string {
       `<li><b class="unique">${esc(u.name)}</b> <span class="muted">${esc(slotLabel(u.slot))}</span>${u.estimatedPrice ? ` <span class="prio-t">~${esc(chaos(u.estimatedPrice, d.divineRate))}</span>` : ''}</li>`).join('')}</ul>
   </section>` : '';
 
+  const levUniques = plan?.mainSkill ? levellingUniquesFor(plan.mainSkill.tags) : [];
+  const levellingUniques = levUniques.length ? `
+  <section>
+    <h2>Levelling uniques</h2>
+    <p class="note">Cheap uniques commonly used in the campaign that suit this kind of skill.</p>
+    <ul>${levUniques.map(u => `<li><b class="unique">${esc(u.name)}</b> <span class="muted">${esc(u.slot)}</span>: ${esc(u.why)}</li>`).join('')}</ul>
+  </section>` : '';
+
+  const pobCode = d.levellingPob?.code ? `
+  <section>
+    <h2>Levelling PoB</h2>
+    <p class="note">Every stage below as a loadout in Path of Building (passive tree + gem setup with the gem levels you'd have then). Copy the code, then in Path of Building: Import/Export Build → Import from code, and switch stages with the Loadout dropdown. Gear is the finished build's, so damage and life there are higher than you'll have.</p>
+    <textarea readonly style="width:100%;height:90px;background:#0b0f17;color:#cbd5e1;border:1px solid var(--line);border-radius:10px;padding:8px;font:11px ui-monospace,monospace;word-break:break-all">${esc(d.levellingPob.code)}</textarea>
+  </section>` : '';
+
+  const choices = d.choices ? `<span>Bandits: <b>${esc(d.choices.bandit.label)}</b></span>${d.choices.pantheonMajor || d.choices.pantheonMinor ? `<span>Pantheon: <b>${esc([d.choices.pantheonMajor, d.choices.pantheonMinor].filter(Boolean).join(' + '))}</b></span>` : ''}` : '';
+
   const orderNote = d.nodeValues
     ? 'Passives are taken in order of <b>value per point</b>: Path of Building measured how much DPS and EHP each passive adds to the finished build (the green %), and each stage takes the best-value paths first while always staying a connected tree.'
     : 'Passives are taken nearest-first from the class start.';
@@ -189,6 +212,7 @@ ${treeBackground(d.nodeMap)}
       <span>${esc(d.className)}${d.ascendancy ? ` · <b>${esc(d.ascendancy)}</b>` : ''}</span>
       <span>Based on a level ${d.buildLevel} build</span>
       <span>Made ${esc(date)}</span>
+      ${choices}
     </div>
     <div class="stats">
       <div class="stat"><div class="k">Main skill</div><div class="v" style="font-size:15px">${esc(d.skill)}</div></div>
@@ -197,12 +221,14 @@ ${treeBackground(d.nodeMap)}
     </div>
   </header>
   <p class="note">${orderNote}</p>
+  ${pobCode}
   <section>
     <h2>Stage by stage</h2>
     ${stages}
   </section>
   ${byAct}
   ${finalGems}
+  ${levellingUniques}
   ${uniques}
   <footer>Made with Exile's Lens. Gem sources from the PoE wiki; passive values from Path of Building using the finished build's gear and configuration, so treat early-stage values as a guide to priority, not exact numbers.</footer>
 </main>

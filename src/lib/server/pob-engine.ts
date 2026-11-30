@@ -96,7 +96,10 @@ function cachedRun<T>(job: Record<string, unknown>, shape: (parsed: any) => T): 
   const status = engineStatus();
   if (!status.ok) return Promise.reject(new EngineUnavailableError(status.reason));
 
-  const key = crypto.createHash('sha1').update(JSON.stringify(job)).digest('hex');
+  // The script's mtime is part of the key so editing pob-calc.lua never serves stale results.
+  let scriptVersion = '';
+  try { scriptVersion = String(fs.statSync(path.join(ENGINE_DIR, 'pob-calc.lua')).mtimeMs); } catch { /* engineStatus covers it */ }
+  const key = crypto.createHash('sha1').update(scriptVersion).update(JSON.stringify(job)).digest('hex');
   const hit = cache.get(key);
   if (hit) return Promise.resolve(hit as T);
 
@@ -127,4 +130,28 @@ export function generateUpgradeQueries(xml: string, slots: string[], maxPriceCha
 export function calculateNodePower(xml: string, nodes: string[]): Promise<{ base: PobStats; nodes: { id: string; stats?: PobStats; error?: string }[] }> {
   return cachedRun({ mode: 'nodepower', xml, nodes },
     p => ({ base: p.base || {}, nodes: asArray(p.nodes) as { id: string; stats?: PobStats; error?: string }[] }));
+}
+
+export type LevellingStageJob = {
+  title: string;
+  level: number;
+  links: number;
+  keepQuality?: boolean;
+  final?: boolean;
+  nodes: string[];
+  main: string[];
+  gems: Record<string, string>;
+  extra?: { label: string; gems: string[] };
+};
+export type LevellingStageReport = { title: string; url?: string; points?: number; missing: string[]; mainGems: string[]; stats?: PobStats };
+
+/**
+ * A levelling version of the build: one passive tree + skill set per roadmap stage (same titles, so
+ * PoB offers them as loadouts). Returns the new build's XML; callers compress it into an import code.
+ */
+export function buildLevellingPob(xml: string, mainSkill: string, stages: LevellingStageJob[]): Promise<{ xml: string; stages: LevellingStageReport[] }> {
+  return cachedRun({ mode: 'levelling', xml, mainSkill, stages }, p => ({
+    xml: String(p.xml || ''),
+    stages: asArray(p.stages).map((s: any) => ({ ...s, missing: asArray(s.missing), mainGems: asArray(s.mainGems) })),
+  }));
 }

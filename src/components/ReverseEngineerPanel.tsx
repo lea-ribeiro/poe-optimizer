@@ -9,6 +9,43 @@ import { BuildItem } from '@/lib/item-analyzer';
 import { GemGroup } from '@/lib/gem-analyzer';
 import TreeDiagram from '@/components/TreeDiagram';
 import type { GemPlan, GemAcquisition } from '@/lib/gem-plan';
+import type { LevellingPob } from '@/lib/levelling-pob';
+import { stageReminders, levellingUniquesFor, type BuildChoices } from '@/lib/levelling-tips';
+
+export type LevellingPobState = { status: 'idle' | 'building' | 'ready' | 'error'; data?: LevellingPob; error?: string };
+
+function LevellingPobCard({ state }: { state?: LevellingPobState }) {
+  const [copied, setCopied] = useState(false);
+  if (!state || state.status === 'idle') return null;
+  const copy = async () => {
+    if (!state.data) return;
+    try { await navigator.clipboard.writeText(state.data.code); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* clipboard blocked */ }
+  };
+  return (
+    <div className="bg-slate-900 rounded-2xl border border-green-900/40 p-6 flex items-start justify-between gap-4 flex-wrap">
+      <div className="space-y-1 max-w-2xl">
+        <h3 className="text-sm font-black text-green-400 uppercase tracking-widest">Levelling PoB</h3>
+        <p className="text-[11px] text-slate-400">
+          This build rewritten for levelling: one loadout per stage below (passive tree + gem setup with the gem levels you&apos;d have
+          then). In Path of Building: Import/Export Build → Import from code, then switch stages with the Loadout dropdown at the top.
+          Gear is the goal build&apos;s, so damage and life numbers there are higher than you&apos;ll have.
+        </p>
+        {state.status === 'building' && <p className="text-[11px] text-green-300 font-bold animate-pulse">Path of Building is writing the stages…</p>}
+        {state.status === 'error' && <p className="text-[11px] text-red-400 font-bold">Couldn&apos;t build it: {state.error}</p>}
+        {state.data && state.data.stages.some(s => s.missing.length) && (
+          <p className="text-[10px] text-amber-400/80">
+            Left out (Path of Building didn&apos;t recognise): {[...new Set(state.data.stages.flatMap(s => s.missing))].join(', ')}
+          </p>
+        )}
+      </div>
+      {state.data && (
+        <button onClick={copy} className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-green-300 bg-green-900/20 hover:bg-green-900/40 border border-green-800/40 rounded-lg transition-colors shrink-0">
+          {copied ? '✓ Copied' : 'Copy PoB code'}
+        </button>
+      )}
+    </div>
+  );
+}
 
 type Props = {
   className: string;
@@ -23,6 +60,11 @@ type Props = {
   nodeValues?: Record<string, number> | null;
   treeOrder?: 'pending' | 'value' | 'distance';
   gemPlan?: GemPlan | null;
+  /** Bandit / pantheon picks from the PoB. */
+  choices?: BuildChoices | null;
+  levellingPob?: LevellingPobState;
+  /** Rendered under the build overview (e.g. the progress check). */
+  children?: React.ReactNode;
 };
 
 function ValueBadge({ v }: { v?: number }) {
@@ -74,6 +116,9 @@ export default function ReverseEngineerPanel({
   nodeValues,
   treeOrder = 'distance',
   gemPlan,
+  choices,
+  levellingPob,
+  children,
 }: Props) {
   const val = (id: string) => nodeValues?.[id];
   const byValue = <T extends { id: string }>(list: T[]) => nodeValues ? [...list].sort((a, b) => (val(b.id) ?? 0) - (val(a.id) ?? 0)) : list;
@@ -111,7 +156,20 @@ export default function ReverseEngineerPanel({
             </div>
           ))}
         </div>
+        {choices && (
+          <div className="flex flex-wrap gap-x-6 gap-y-1 mt-4 text-[11px]">
+            <span><span className="text-slate-500 font-bold">Bandits (Act 2):</span> <span className="text-white font-bold">{choices.bandit.label}</span> <span className="text-slate-500">({choices.bandit.benefit})</span></span>
+            <span><span className="text-slate-500 font-bold">Pantheon:</span>{' '}
+              {choices.pantheonMajor || choices.pantheonMinor
+                ? <span className="text-white font-bold">{[choices.pantheonMajor, choices.pantheonMinor].filter(Boolean).join(' + ')}</span>
+                : <span className="text-slate-500">not set in this PoB</span>}
+            </span>
+          </div>
+        )}
       </div>
+
+      <LevellingPobCard state={levellingPob} />
+      {children}
 
       <p className={`text-[11px] font-bold ${treeOrder === 'pending' ? 'text-purple-300 animate-pulse' : 'text-slate-500'}`}>
         {treeOrder === 'pending' ? 'Path of Building is ranking every passive by how much it adds to the build…'
@@ -167,6 +225,15 @@ export default function ReverseEngineerPanel({
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                   <span className="text-amber-400 font-black text-[10px] uppercase tracking-widest">{stage.labNote}</span>
                 </div>
+              )}
+              {stageReminders(selectedIdx, choices).map(r => (
+                <p key={r} className="text-[11px] text-amber-200/80 font-bold">⚑ {r}</p>
+              ))}
+              {levellingPob?.data?.stages[selectedIdx]?.url && (
+                <a href={levellingPob.data.stages[selectedIdx].url} target="_blank" rel="noreferrer"
+                  className="inline-block text-[10px] font-black uppercase tracking-widest text-green-400 hover:text-green-300">
+                  Open this stage&apos;s tree on pathofexile.com ↗
+                </a>
               )}
             </div>
             <div className="text-right">
@@ -273,9 +340,11 @@ export default function ReverseEngineerPanel({
                   ))}
                   {!g.use.length && <span className="text-[11px] text-slate-500">None of the main skill gems are available yet: level with another skill.</span>}
                 </div>
-                {selectedIdx === 0 && gemPlan.mainSkill?.reqLevel && gemPlan.mainSkill.reqLevel > 4 && (
-                  <p className="text-[10px] text-amber-400/80 font-bold">
-                    {gemPlan.mainSkill.name} needs level {gemPlan.mainSkill.reqLevel}{gemPlan.mainSkill.act ? ` (Act ${gemPlan.mainSkill.act})` : ''}: level with an early skill of the same type until then, and move the supports over when you switch.
+                {selectedIdx === 0 && gemPlan.levelling && (
+                  <p className="text-[11px] text-amber-300/90 font-bold">
+                    Level with <span className="text-amber-300">{gemPlan.levelling.skill.name}</span> ({gemPlan.levelling.skill.how.charAt(0).toLowerCase() + gemPlan.levelling.skill.how.slice(1)})
+                    {gemPlan.levelling.supports.length > 0 && <> linked to {gemPlan.levelling.supports.map(s => s.name).join(' + ')}</>}
+                    , and switch to {gemPlan.mainSkill?.name} at {gemPlan.levelling.switchAt}.
                   </p>
                 )}
                 {g.later.length > 0 && (
@@ -295,6 +364,24 @@ export default function ReverseEngineerPanel({
             <TreeDiagram nodeMap={nodeMap} currentIds={prevIds} targetIds={stage.cumulativeNodeIds} />
           </div>
         </div>
+      )}
+
+      {/* Cheap uniques for levelling */}
+      {gemPlan?.mainSkill && (
+        <section className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+          <div>
+            <h3 className="text-sm font-black text-amber-500 uppercase tracking-widest">Levelling Uniques</h3>
+            <p className="text-[10px] text-slate-500 mt-1">Cheap uniques commonly used in the campaign that suit a {gemPlan.mainSkill.tags?.filter(t => ['Spell', 'Attack', 'Minion', 'Bow', 'Melee', 'Projectile'].includes(t)).join(' / ').toLowerCase() || 'build like this'}. Usually cheap on trade.</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {levellingUniquesFor(gemPlan.mainSkill.tags).map(u => (
+              <div key={u.name} className="p-3 bg-slate-950 rounded-xl border border-[#af6025]/20">
+                <p className="text-[11px] font-black text-[#af6025]">{u.name} <span className="text-[9px] text-slate-500 uppercase font-bold">· {u.slot}</span></p>
+                <p className="text-[10px] text-slate-400 mt-0.5">{u.why}</p>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Key Unique Items */}

@@ -132,6 +132,196 @@ if job.mode == "nodepower" then
 	os.exit(0)
 end
 
+-- ── mode "levelling": a levelling version of the build, one loadout per roadmap stage ────────
+-- job: { mode = "levelling", mainSkill = "<name>", stages = { {
+--   title, level (character level at the end of the stage), links (max gems per group),
+--   keepQuality, final (true = the build's own tree + gems, unchanged),
+--   nodes = { "<id>", ... } (passives allocated by the end of the stage),
+--   main = { "<gem>", ... } (the main link group at this stage, skill first),
+--   gems = { ["<gem key>"] = "<gem to run>" } (every other gem: itself or a stand-in; missing = not yet),
+--   extra = { label, gems = { ... } } | nil (e.g. the levelling skill before the main one is usable),
+-- }, ... } }
+-- Returns { xml (the new build), stages = { { title, url, points, missing = {names PoB didn't know}, stats } } }.
+-- Each stage gets a passive tree and a skill set with the same title, which PoB shows as a loadout.
+if job.mode == "levelling" then
+	local tt, st = build.treeTab, build.skillsTab
+	local orig = build.spec
+	local origSet = st.skillSets[st.activeSkillSetId]
+	local function norm(n) return ((n or ""):lower():gsub(" support$", "")) end
+	local function gemName(g) return g.gemData and g.gemData.name or g.nameSpec end
+	local function isActive(g) return g.gemData and not g.gemData.grantedEffect.support end
+
+	-- The main link group: the build's main group if it holds the main skill, else any that does.
+	local function holdsMain(group)
+		for _, g in ipairs(group.gemList) do if norm(gemName(g)) == norm(job.mainSkill) then return true end end
+	end
+	local mainIdx = build.mainSocketGroup
+	if not (origSet.socketGroupList[mainIdx] and holdsMain(origSet.socketGroupList[mainIdx])) then
+		mainIdx = nil
+		for i, group in ipairs(origSet.socketGroupList) do if holdsMain(group) then mainIdx = i break end end
+	end
+	-- PoB keeps one main-group index for every skill set, so the main group goes first in each of them.
+	if mainIdx and mainIdx ~= 1 then
+		table.insert(origSet.socketGroupList, 1, table.remove(origSet.socketGroupList, mainIdx))
+	end
+	local origGroups = origSet.socketGroupList
+	-- Gems the build itself has that this PoB version doesn't know (removed/renamed): not our problem to report.
+	local alreadyBroken = {}
+	for _, group in ipairs(origGroups) do
+		for _, g in ipairs(group.gemList) do if not g.gemData and not g.grantedEffect then alreadyBroken[norm(g.nameSpec)] = true end end
+	end
+
+	-- Highest gem level usable at this character level (PoB's own "match character level" rule).
+	local function levelFor(gemData, charLevel, cap)
+		local ge = gemData.grantedEffect
+		local maxLevel = gemData.naturalMaxLevel or #ge.levels
+		if not ge.levels[maxLevel] then maxLevel = #ge.levels end
+		if cap then maxLevel = math.min(maxLevel, cap) end
+		for l = maxLevel, 1, -1 do
+			if ge.levels[l] and (ge.levels[l].levelRequirement or 1) <= charLevel then return l end
+		end
+		return 1
+	end
+	local GEM_FIELDS = { "enabled", "enableGlobal1", "enableGlobal2", "count", "skillPart", "skillPartCalcs",
+		"skillStageCount", "skillStageCountCalcs", "skillMineCount", "skillMineCountCalcs", "skillMinion",
+		"skillMinionCalcs", "skillMinionItemSet", "skillMinionItemSetCalcs", "skillMinionSkill", "skillMinionSkillCalcs" }
+	local function newGem(name, template)
+		local g = { nameSpec = name, enabled = true, enableGlobal1 = true, enableGlobal2 = false, count = 1, level = 20, quality = 0 }
+		if template then
+			for _, k in ipairs(GEM_FIELDS) do g[k] = template[k] end
+			g.level, g.quality = template.level, template.quality
+			if norm(gemName(template)) == norm(name) then g.gemId, g.skillId = template.gemId, template.skillId end
+		end
+		return g
+	end
+	local function newGroup(template, label)
+		return {
+			enabled = template == nil or template.enabled, includeInFullDPS = template and template.includeInFullDPS,
+			groupCount = template and template.groupCount, label = label or (template and template.label),
+			slot = template and template.slot, source = template and template.source,
+			mainActiveSkill = 1, mainActiveSkillCalcs = 1, gemList = {},
+		}
+	end
+	-- Resolve names, then set levels/quality for the stage (an endgame 21/20 gem is a level-N/0 gem here).
+	local function finishGroup(group, stage, missing)
+		st:ProcessSocketGroup(group)
+		for _, g in ipairs(group.gemList) do
+			if g.gemData then
+				g.level = levelFor(g.gemData, stage.level, g.level)
+				if not stage.keepQuality then g.quality = 0 end
+			elseif not g.grantedEffect and not alreadyBroken[norm(g.nameSpec)] then
+				table.insert(missing, g.nameSpec)
+			end
+		end
+		st:ProcessSocketGroup(group)
+	end
+	local function capLinks(gemList, links)
+		local out, supports = {}, 0
+		for _, g in ipairs(gemList) do
+			local active = g.gemData and not g.gemData.grantedEffect.support
+			if active or supports < links - 1 then
+				table.insert(out, g)
+				if not active then supports = supports + 1 end
+			end
+		end
+		return out
+	end
+
+	local specs, sets, report = {}, {}, {}
+	for _, stage in ipairs(job.stages or {}) do
+		local missing = {}
+		local spec, set
+		if stage.final then
+			spec, set = orig, origSet
+		else
+			spec = new("PassiveSpec"):PassiveSpec(build, orig.treeVersion)
+			local hashList, wanted = {}, {}
+			for _, id in ipairs(stage.nodes or {}) do
+				local n = tonumber(id)
+				if n then table.insert(hashList, n); wanted[n] = true end
+			end
+			local masteries, overrides = {}, {}
+			for id, effect in pairs(orig.masterySelections or {}) do if wanted[id] then masteries[id] = effect end end
+			for id, ov in pairs(orig.hashOverrides or {}) do if wanted[id] then overrides[id] = copyTable(ov) end end
+			spec:ImportFromNodeList(nil, orig.curClassId, orig.curAscendClassId, orig.curSecondaryAscendClassId,
+				hashList, overrides, masteries, orig.treeVersion)
+			for nodeId, itemId in pairs(orig.jewels or {}) do if wanted[nodeId] then spec.jewels[nodeId] = itemId end end
+
+			set = st:NewSkillSet()
+			for gi, group in ipairs(origGroups) do
+				local g2 = newGroup(group)
+				if group.source then
+					-- Skill granted by an item: comes with the item, keep it as it is.
+					for _, gem in ipairs(group.gemList) do table.insert(g2.gemList, newGem(gemName(gem), gem)) end
+				elseif gi == 1 and mainIdx then
+					local byName = {}
+					for _, gem in ipairs(group.gemList) do byName[norm(gemName(gem))] = gem end
+					for _, name in ipairs(stage.main or {}) do table.insert(g2.gemList, newGem(name, byName[norm(name)])) end
+				else
+					for _, gem in ipairs(group.gemList) do
+						local use = stage.gems and stage.gems[norm(gemName(gem))]
+						if use then table.insert(g2.gemList, newGem(use, gem)) end
+					end
+				end
+				finishGroup(g2, stage, missing)
+				if not group.source then g2.gemList = capLinks(g2.gemList, stage.links or 6) end
+				local hasActive = group.source ~= nil
+				for _, gem in ipairs(g2.gemList) do if isActive(gem) then hasActive = true end end
+				if hasActive and #g2.gemList > 0 then
+					-- The main group lists its skill first; other groups keep their pick if it still exists.
+					g2.mainActiveSkill = (gi == 1 and mainIdx) and 1 or math.min(group.mainActiveSkill or 1, math.max(1, #g2.gemList))
+					table.insert(set.socketGroupList, g2)
+				end
+			end
+			if stage.extra and stage.extra.gems and #stage.extra.gems > 0 then
+				local g2 = newGroup(nil, stage.extra.label)
+				for _, name in ipairs(stage.extra.gems) do table.insert(g2.gemList, newGem(name)) end
+				finishGroup(g2, stage, missing)
+				table.insert(set.socketGroupList, math.min(2, #set.socketGroupList + 1), g2)
+			end
+		end
+		spec.title, set.title = stage.title, stage.title
+		table.insert(specs, spec)
+		table.insert(sets, set)
+		table.insert(report, { title = stage.title, missing = missing })
+	end
+
+	-- Only the stage trees and skill sets remain (the build's other trees/sets aren't part of the plan).
+	tt.specList = specs
+	st.skillSets, st.skillSetOrderList = {}, {}
+	for _, set in ipairs(sets) do
+		st.skillSets[set.id] = set
+		table.insert(st.skillSetOrderList, set.id)
+	end
+	build.mainSocketGroup = 1
+	-- One item set and one config set, so PoB pairs each tree with its skill set as a loadout.
+	local its, cfg = build.itemsTab, build.configTab
+	its.itemSetOrderList = { its.activeItemSetId }
+	cfg.configSetOrderList = { cfg.activeConfigSetId }
+
+	-- Load every stage the way PoB would and record what it makes of it.
+	for i, set in ipairs(sets) do
+		tt:SetActiveSpec(i)
+		st:SetActiveSkillSet(set.id)
+		build.buildFlag = true
+		runCallback("OnFrame")
+		local r = report[i]
+		r.points = select(1, tt.specList[i]:CountAllocNodes())
+		r.url = tt.specList[i]:EncodeURL("https://www.pathofexile.com/passive-skill-tree/")
+		local ok, res = pcall(function() return pick(build.calcsTab:GetMiscCalculator()({})) end)
+		r.stats = ok and res or nil
+		local main = st.socketGroupList[1]
+		r.mainGems = {}
+		for _, g in ipairs(main and main.gemList or {}) do table.insert(r.mainGems, gemName(g) .. " " .. tostring(g.level) .. "/" .. tostring(g.quality)) end
+	end
+	tt:SetActiveSpec(1)
+	st:SetActiveSkillSet(sets[1].id)
+	build.buildFlag = true
+	runCallback("OnFrame")
+	io.write("@@RESULT " .. dkjson.encode({ xml = build:SaveDB("code"), stages = report }) .. "\n")
+	os.exit(0)
+end
+
 -- ── mode "swaps" (default): stats with each item equipped, one at a time ─────────────────────
 local results = { base = pick(baseOutput), swaps = {} }
 for _, swap in ipairs(job.swaps or {}) do

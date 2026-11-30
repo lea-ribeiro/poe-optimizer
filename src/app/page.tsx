@@ -12,6 +12,9 @@ import type { FoundSlot } from '@/lib/upgrade-finder';
 import { fetchGemSources, buildGemPlan, type GemPlan } from '@/lib/gem-plan';
 import { fetchNodeValues } from '@/lib/node-values';
 import { buildRoadmapHtml } from '@/lib/roadmap-export';
+import { fetchLevellingPob, type LevellingPob } from '@/lib/levelling-pob';
+import { getBuildChoices, type BuildChoices } from '@/lib/levelling-tips';
+import ProgressCheckSection from '@/components/ProgressCheckSection';
 import { analyzeBuildItems, BuildItem, compareItems, ModComparison } from '@/lib/item-analyzer';
 import { getActiveNodeIds, getKeystones, compareTrees, TreeNodeEntry, TreeDiffResult, getMasterySelections, compareMasterySelections, MasteryDiffEntry, generateBFSTreeRoadmap, ReverseStage, compareClusterJewelNotables, ClusterJewelDiff } from '@/lib/tree-engine';
 import { getTreeNodeMap, TreeNodeMap } from '@/lib/tree-data';
@@ -146,6 +149,9 @@ export default function Home() {
   const [reverseNodeValues, setReverseNodeValues] = useState<Record<string, number> | null>(null);
   const [reverseTreeOrder, setReverseTreeOrder] = useState<'pending' | 'value' | 'distance'>('distance');
   const [reverseGemPlan, setReverseGemPlan] = useState<GemPlan | null>(null);
+  const [reverseXml, setReverseXml] = useState<string | null>(null);
+  const [reverseChoices, setReverseChoices] = useState<BuildChoices | null>(null);
+  const [levellingPob, setLevellingPob] = useState<{ status: 'idle' | 'building' | 'ready' | 'error'; data?: LevellingPob; error?: string }>({ status: 'idle' });
 
   const toggleSection = (key: keyof typeof sections) => {
     setSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -244,6 +250,7 @@ export default function Home() {
       setReverseGemGroups(gems);
 
       setReverseClassName(result.PathOfBuilding?.Build?.[0]?.$.className ?? '');
+      setReverseChoices(getBuildChoices(result));
       setReverseAscendancyName(result.PathOfBuilding?.Build?.[0]?.$.ascendClassName ?? '');
       setReverseBuildLevel(parseInt(result.PathOfBuilding?.Build?.[0]?.$.level ?? '100'));
 
@@ -253,6 +260,8 @@ export default function Home() {
       setReverseStages(generateBFSTreeRoadmap(result, nodeMap));
       setReverseNodeValues(null);
       setReverseGemPlan(null);
+      setReverseXml(null);
+      setLevellingPob({ status: 'idle' });
       setReverseTreeOrder('pending');
       setReverseAnalyzed(true);
 
@@ -261,7 +270,7 @@ export default function Home() {
         .then(src => setReverseGemPlan(buildGemPlan(gems, arch.mainSkillName, cls, src)))
         .catch(e => console.error('[gem-plan]', e));
       decodePoBString(reversePobString)
-        .then(xml => fetchNodeValues(xml, getActiveNodeIds(result)))
+        .then(xml => { setReverseXml(xml); return fetchNodeValues(xml, getActiveNodeIds(result)); })
         .then(values => {
           setReverseNodeValues(values);
           setReverseStages(generateBFSTreeRoadmap(result, nodeMap, values));
@@ -279,6 +288,16 @@ export default function Home() {
     }
   };
 
+  // Once the tree order and the gem plan are settled, have Path of Building write the levelling
+  // version of the build (one loadout per stage). Runs once per analysis.
+  useEffect(() => {
+    if (levellingPob.status !== 'idle' || !reverseXml || !reverseGemPlan || reverseTreeOrder === 'pending' || !reverseArchetype || !reverseStages.length) return;
+    setLevellingPob({ status: 'building' });
+    fetchLevellingPob(reverseXml, reverseArchetype.mainSkillName, reverseStages, reverseGemPlan, reverseBuildLevel)
+      .then(data => setLevellingPob({ status: 'ready', data }))
+      .catch(e => setLevellingPob({ status: 'error', error: e.message }));
+  }, [levellingPob.status, reverseXml, reverseGemPlan, reverseTreeOrder, reverseArchetype, reverseStages, reverseBuildLevel]);
+
   const handleExportRoadmap = () => {
     if (!reverseArchetype) return;
     const html = buildRoadmapHtml({
@@ -295,6 +314,8 @@ export default function Home() {
       nodeValues: reverseNodeValues,
       gemPlan: reverseGemPlan,
       gemGroups: reverseGemGroups,
+      choices: reverseChoices,
+      levellingPob: levellingPob.data ?? null,
       uniques: reverseItems.filter(i => i.rarity === 'UNIQUE'),
       divineRate,
     });
@@ -999,10 +1020,10 @@ export default function Home() {
                   </button>
                   <button
                     onClick={handleExportRoadmap}
-                    title={reverseTreeOrder === 'pending' || !reverseGemPlan ? 'Still ranking passives / loading gem sources: exporting now leaves those out' : 'Download the roadmap as a file you can send to a friend'}
+                    title={reverseTreeOrder === 'pending' || !reverseGemPlan || levellingPob.status === 'building' ? 'Still ranking passives / loading gem sources / writing the levelling PoB: exporting now leaves those out' : 'Download the roadmap as a file you can send to a friend'}
                     className="px-4 py-2 text-[10px] font-black uppercase tracking-widest text-green-400 hover:text-green-300 bg-green-900/20 hover:bg-green-900/30 border border-green-800/30 rounded-lg transition-colors"
                   >
-                    ⬇ Export Roadmap{reverseTreeOrder === 'pending' || !reverseGemPlan ? ' (still loading…)' : ''}
+                    ⬇ Export Roadmap{reverseTreeOrder === 'pending' || !reverseGemPlan || levellingPob.status === 'building' ? ' (still loading…)' : ''}
                   </button>
                   <button
                     onClick={() => { setReverseAnalyzed(false); setReverseStages([]); }}
@@ -1024,7 +1045,11 @@ export default function Home() {
                     nodeValues={reverseNodeValues}
                     treeOrder={reverseTreeOrder}
                     gemPlan={reverseGemPlan}
-                  />
+                    choices={reverseChoices}
+                    levellingPob={levellingPob}
+                  >
+                    <ProgressCheckSection stages={reverseStages} nodeMap={treeNodeMap} gemPlan={reverseGemPlan} />
+                  </ReverseEngineerPanel>
                 )}
               </div>
             )}
