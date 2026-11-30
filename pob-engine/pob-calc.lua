@@ -397,6 +397,483 @@ if job.mode == "levelling" then
 	os.exit(0)
 end
 
+-- ── mode "advice": tree, anoint and support-gem advice for one build ─────────────────────────
+-- job: { mode = "advice", maxDepth = 8, maxSteps = 8, maxLoss = 5, focus = { "<nodeId>", ... } | nil }
+-- Also returns anoints (best amulet anoint, tested with the anointed amulet) and gems (what each
+-- support in the main link adds, and better supports). Tree parts use PoB's own paths from the
+-- current tree (node.path) and refund sets (node.depends):
+--   adds       - unallocated nodes within maxDepth points, valued with their whole path
+--   masteries  - unallocated reachable mastery effects, and switches for allocated masteries
+--   removals   - small allocated branches (<= 8 points) and what the build loses without them
+--   plan       - greedy respec: spend free points, then refund the cheapest branches, to buy the best
+--                paths; every step is verified with one combined PoB calculation
+-- focus: node ids (e.g. a target build's nodes) that are always valued, however far away.
+-- Power = % CombinedDPS + % TotalEHP, the same score the app uses for items.
+if job.mode == "advice" then
+	local t0 = os.clock()
+	local spec = build.spec
+	local env = build.calcsTab.mainEnv
+	local granted = env and env.grantedPassives or {}
+	local maxDepth = job.maxDepth or 8
+	-- No plan step may cost more than this % of DPS or of EHP (power alone would happily trade one for the other).
+	local maxLoss = job.maxLoss or 5
+	local focus = {}
+	for _, id in ipairs(job.focus or {}) do if tonumber(id) then focus[tonumber(id)] = true end end
+	local function pct(a, b) return (b and b > 0) and ((a or 0) - b) / b * 100 or 0 end
+	local function powerVs(o, ref) return pct(o.CombinedDPS, ref.CombinedDPS) + pct(o.TotalEHP, ref.TotalEHP) end
+	local function power(o) return powerVs(o, baseOutput) end
+	-- A change that uncaps a resistance or breaks an attribute requirement the build meets is no advice.
+	local function breaks(o)
+		for _, el in ipairs({ "Fire", "Cold", "Lightning" }) do
+			local b, s = baseOutput[el .. "Resist"], o[el .. "Resist"]
+			if b and s and s < b and s < 75 then return true end
+		end
+		for _, a in ipairs({ "Str", "Dex", "Int" }) do
+			if (baseOutput[a] or 0) >= (baseOutput["Req" .. a] or 0) and (o[a] or 0) < (o["Req" .. a] or 0) then return true end
+		end
+	end
+	local function ids(list)
+		local r = {}
+		for _, n in ipairs(list) do table.insert(r, tostring(n.id)) end
+		return r
+	end
+	local function label(n) return n.dn or n.name or tostring(n.id) end
+	local function usable(n)
+		return n.modKey ~= "" and not granted[n.id] and not n.ascendancyName
+			and n.type ~= "ClassStart" and n.type ~= "AscendClassStart"
+	end
+
+	-- Passive points: PoB's own budget (level - 1 + 23 quest points + bandit/other extras).
+	local used = spec:CountAllocNodes()
+	local extra = build.calcsTab.mainOutput and build.calcsTab.mainOutput.ExtraPoints or 0
+	local available = (build.characterLevel or 1) - 1 + 23 + extra
+	local free = math.max(0, available - used)
+
+	-- ── Adds ──
+	local single, adds = {}, {}
+	for id, n in pairs(spec.nodes) do
+		local reach = n.path and n.pathDist and n.pathDist < 1000 and (n.pathDist <= maxDepth or focus[id])
+		if not n.alloc and reach and usable(n) and n.type ~= "Mastery" and n.type ~= "Socket" then
+			local pathOk = true
+			for _, p in ipairs(n.path) do
+				if p.ascendancyName or p.type == "Mastery" or granted[p.id] then pathOk = false end
+			end
+			if pathOk then
+				if not single[n.modKey] then single[n.modKey] = power(calcFunc({ addNodes = { [n] = true } })) end
+				-- Only nodes that are worth something themselves get a whole-path calculation.
+				if single[n.modKey] > 0.05 or focus[id] then
+					local set = {}
+					for _, p in ipairs(n.path) do set[p] = true end
+					local out = #n.path > 1 and calcFunc({ addNodes = set }) or calcFunc({ addNodes = { [n] = true } })
+					local path = {}
+					for i = #n.path, 1, -1 do table.insert(path, n.path[i]) end -- anchor side first
+					table.insert(adds, { node = n, path = path, cost = #path, power = power(out), stats = pick(out), focus = focus[id] })
+				end
+			end
+		end
+	end
+	table.sort(adds, function(a, b) return a.power / a.cost > b.power / b.cost end)
+
+	-- ── Masteries ──
+	local function effectNode(node, effect)
+		local e = { id = node.id, type = node.type, name = node.name, sd = {} }
+		for i, sd in ipairs(effect.sd or {}) do e.sd[i] = sd end
+		spec.tree:ProcessStats(e)
+		return e
+	end
+	local function assignable(node, effectId)
+		for nodeId, eff in pairs(spec.masterySelections or {}) do
+			if eff == effectId and nodeId ~= node.id then return false end
+		end
+		return true
+	end
+	local masteries = {}
+	for id, n in pairs(spec.nodes) do
+		if n.type == "Mastery" and n.masteryEffects and usable(n) then
+			local current = n.alloc and spec.masterySelections and spec.masterySelections[id]
+			local reach = n.alloc or (n.path and n.pathDist and n.pathDist <= math.min(maxDepth, 3))
+			if reach then
+				for _, me in ipairs(n.masteryEffects) do
+					local effect = spec.tree.masteryEffects[me.effect]
+					if effect and me.effect ~= current and assignable(n, me.effect) then
+						local en = effectNode(n, effect)
+						if en.modKey ~= "" then
+							local override
+							if n.alloc then
+								override = { removeNodes = { [n] = true }, addNodes = { [en] = true } }
+							else
+								local set = { [en] = true }
+								for _, p in ipairs(n.path) do if p ~= n then set[p] = true end end
+								override = { addNodes = set }
+							end
+							local ok, out = pcall(calcFunc, override)
+							if ok then
+								local entry = { id = tostring(id), name = label(n), effect = table.concat(effect.sd or {}, " / "),
+									cost = n.alloc and 0 or #n.path, power = power(out), stats = pick(out) }
+								if current then
+									local cur = spec.tree.masteryEffects[current]
+									entry.from = cur and table.concat(cur.sd or {}, " / ") or nil
+								end
+								if entry.power > 0.3 and not breaks(out) then table.insert(masteries, entry) end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- ── Removals: allocated branches PoB would refund together (the node + what hangs off it) ──
+	local removals, seen = {}, {}
+	for _, n in pairs(spec.allocNodes) do
+		if usable(n) and n.depends and #n.depends <= 8 then
+			local set, list, ok = {}, {}, true
+			for _, d in ipairs(n.depends) do
+				if d.ascendancyName or d.type == "ClassStart" or granted[d.id] then ok = false end
+				-- Never suggest dropping a socketed jewel.
+				if d.type == "Socket" and spec.jewels and (spec.jewels[d.id] or 0) ~= 0 then ok = false end
+				set[d] = true
+				table.insert(list, d)
+			end
+			local key = table.concat((function() local k = ids(list); table.sort(k); return k end)(), ",")
+			if ok and not seen[key] then
+				seen[key] = true
+				local out = calcFunc({ removeNodes = set })
+				local loss = -power(out)
+				-- PoB measuring nothing usually means utility it can't model (instant warcries, flask
+				-- uptime, movement...): listed for the player to judge, never refunded by the plan.
+				-- tooBig: on its own already over the plan's loss limit, so it could never fund a step.
+				local tooBig = pct(out.CombinedDPS, baseOutput.CombinedDPS) < -maxLoss or pct(out.TotalEHP, baseOutput.TotalEHP) < -maxLoss
+				table.insert(removals, { node = n, set = set, list = list, refund = #list, loss = loss, stats = pick(out),
+					breaks = breaks(out), noValue = loss < 0.05, tooBig = tooBig })
+			end
+		end
+	end
+	table.sort(removals, function(a, b) return a.loss / a.refund < b.loss / b.refund end)
+
+	-- ── Plan: greedy respec, every step checked with the whole plan applied ──
+	local planAdd, planRemove, planPaths = {}, {}, {}
+	local steps, planPower, planStats = {}, 0, nil
+	local planOut = baseOutput -- full output of the plan so far: each step is measured against it
+	local usedRemoval = {}
+	local function anchored(path, removeSet, addSet)
+		local last = path[1]
+		for _, l in ipairs(last.linked) do
+			if (l.alloc and not removeSet[l]) or addSet[l] then return true end
+		end
+		return false
+	end
+	-- One candidate path on top of the plan so far, funded by free points first and then by the
+	-- branches that cost least per point. Returns the whole plan's result, or nil if it can't be
+	-- funded or would leave a planned path disconnected.
+	local function try(c, budget)
+		local newNodes = {}
+		for _, p in ipairs(c.path) do if not planAdd[p] then table.insert(newNodes, p) end end
+		if #newNodes == 0 then return nil end
+		local need, picked, refund = #newNodes - free, {}, 0
+		local taken = {}
+		for k in pairs(planRemove) do taken[k] = true end
+		for ri, r in ipairs(removals) do
+			if need - refund <= 0 then break end
+			if not usedRemoval[ri] and not r.breaks and not r.noValue and not r.tooBig and r.loss / r.refund < budget then
+				local clash = false
+				for d in pairs(r.set) do if taken[d] then clash = true end end
+				if not clash then
+					table.insert(picked, ri)
+					refund = refund + r.refund
+					for d in pairs(r.set) do taken[d] = true end
+				end
+			end
+		end
+		if need - refund > 0 then return nil end
+		local addSet, removeSet = {}, {}
+		for k in pairs(planAdd) do addSet[k] = true end
+		for _, p in ipairs(newNodes) do addSet[p] = true end
+		for k in pairs(planRemove) do removeSet[k] = true end
+		for _, ri in ipairs(picked) do for d in pairs(removals[ri].set) do removeSet[d] = true end end
+		if not anchored(c.path, removeSet, {}) then return nil end
+		for _, p in ipairs(planPaths) do if not anchored(p, removeSet, {}) then return nil end end
+		local out = calcFunc({ addNodes = addSet, removeNodes = removeSet })
+		return { out = out, p = power(out), addSet = addSet, removeSet = removeSet, picked = picked, refund = refund, newNodes = newNodes }
+	end
+
+	-- Lazy greedy: candidates start at their stand-alone value per point; the best one is re-measured
+	-- on top of the plan so far, and taken only if it is still the best after that. So the plan never
+	-- pays twice for a bonus it already has (any one Rage node turns Rage on).
+	local pool = {}
+	for _, c in ipairs(adds) do
+		if c.power > 0.3 then table.insert(pool, { c = c, est = c.power / c.cost, fresh = false }) end
+	end
+	local evals = 0
+	while #steps < (job.maxSteps or 8) and #pool > 0 and evals < 200 do
+		table.sort(pool, function(a, b) return a.est > b.est end)
+		local top = pool[1]
+		if top.est <= 0.1 then break end
+		if not top.fresh then
+			evals = evals + 1
+			local r = try(top.c, top.est)
+			top.result, top.fresh = r, true
+			top.est = r and powerVs(r.out, planOut) / #r.newNodes or -1
+		else
+			table.remove(pool, 1)
+			local r = top.result
+			-- No step may cost more than maxLoss % of DPS or EHP, and neither may the plan as a whole.
+			local function within(stat)
+				return pct(r.out[stat], planOut[stat]) >= -maxLoss and pct(r.out[stat], baseOutput[stat]) >= -maxLoss
+			end
+			if powerVs(r.out, planOut) > 0.5 and within("CombinedDPS") and within("TotalEHP") and not breaks(r.out) then
+				planOut = r.out
+				planAdd, planRemove = r.addSet, r.removeSet
+				table.insert(planPaths, top.c.path)
+				local removed = {}
+				for _, ri in ipairs(r.picked) do
+					usedRemoval[ri] = true
+					local rm = removals[ri]
+					table.insert(removed, { id = tostring(rm.node.id), name = label(rm.node), nodes = ids(rm.list), refund = rm.refund })
+				end
+				free = free + r.refund - #r.newNodes
+				table.insert(steps, { id = tostring(top.c.node.id), name = label(top.c.node), type = top.c.node.type, nodes = ids(r.newNodes),
+					cost = #r.newNodes, remove = removed, powerAfter = r.p, stats = pick(r.out) })
+				planPower, planStats = r.p, pick(r.out)
+				for _, x in ipairs(pool) do x.fresh = false end
+			end
+		end
+	end
+
+	-- The planned tree as an official tree link (also imports into PoB).
+	local planUrl
+	if #steps > 0 then
+		local ok, url = pcall(function()
+			local hashList, masteries = {}, {}
+			for id, n in pairs(spec.allocNodes) do
+				if not planRemove[n] and n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then table.insert(hashList, id) end
+			end
+			for n in pairs(planAdd) do table.insert(hashList, n.id) end
+			for id, eff in pairs(spec.masterySelections or {}) do
+				if spec.nodes[id] and not planRemove[spec.nodes[id]] then masteries[id] = eff end
+			end
+			local s2 = new("PassiveSpec"):PassiveSpec(build, spec.treeVersion)
+			s2:ImportFromNodeList(nil, spec.curClassId, spec.curAscendClassId, spec.curSecondaryAscendClassId,
+				hashList, copyTable(spec.hashOverrides or {}), masteries, spec.treeVersion)
+			return s2:EncodeURL("https://www.pathofexile.com/passive-skill-tree/")
+		end)
+		if ok then planUrl = url end
+	end
+
+	local out = { base = pick(baseOutput), points = { used = used, available = available, free = math.max(0, available - used) },
+		adds = {}, masteries = {}, removals = {}, plan = { steps = steps, stats = planStats, url = planUrl } }
+	-- Several copies of the same node often give the same gain (any one "Rage on Hit" grants Rage):
+	-- list each name/gain once, at its best value per point (the lists are sorted that way).
+	-- They are measured on top of the plan ("what next"), so a bonus the plan already gets (any
+	-- Rage node turns Rage on) doesn't show up again. out.afterPlan = the stats they compare to.
+	local shown = {}
+	local planBase = planStats and calcFunc({ addNodes = planAdd, removeNodes = planRemove }) or baseOutput
+	out.afterPlan = pick(planBase)
+	-- Anoints and gems are measured on top of the plan as well, so nothing is counted twice.
+	local function onPlan(o) if planStats then o.addNodes, o.removeNodes = planAdd, planRemove end return o end
+	local function gain(o) return powerVs(o, planBase) end
+	local nextList = {}
+	for i, c in ipairs(adds) do
+		if i > 80 then break end
+		local newNodes = {}
+		for _, p in ipairs(c.path) do if not planAdd[p] then table.insert(newNodes, p) end end
+		if #newNodes > 0 and c.power > 0.05 and anchored(c.path, planRemove, planAdd) then
+			local addSet = {}
+			for k in pairs(planAdd) do addSet[k] = true end
+			for _, p in ipairs(newNodes) do addSet[p] = true end
+			local o = planStats and calcFunc({ addNodes = addSet, removeNodes = planRemove }) or calcFunc({ addNodes = addSet })
+			local gain = powerVs(o, planBase)
+			if gain > 0.05 then table.insert(nextList, { c = c, cost = #newNodes, gain = gain, stats = pick(o) }) end
+		end
+	end
+	table.sort(nextList, function(a, b) return a.gain / a.cost > b.gain / b.cost end)
+	for _, x in ipairs(nextList) do
+		local key = label(x.c.node) .. "|" .. string.format("%.1f", x.gain)
+		if #out.adds < 25 and not shown[key] then
+			shown[key] = true
+			table.insert(out.adds, { id = tostring(x.c.node.id), name = label(x.c.node), type = x.c.node.type, cost = x.cost,
+				path = ids(x.c.path), stats = x.stats })
+		end
+	end
+	-- Focus nodes (a target build's): each measured on its own against the build as it is now.
+	out.focus = {}
+	for _, c in ipairs(adds) do
+		if c.focus then
+			table.insert(out.focus, { id = tostring(c.node.id), name = label(c.node), type = c.node.type, cost = c.cost,
+				path = ids(c.path), stats = c.stats })
+		end
+	end
+	table.sort(masteries, function(a, b)
+		if a.power ~= b.power then return a.power > b.power end
+		return a.cost < b.cost
+	end)
+	for _, m in ipairs(masteries) do
+		if #out.masteries < 15 and not shown["m|" .. m.effect] then
+			shown["m|" .. m.effect] = true
+			m.power = nil
+			table.insert(out.masteries, m)
+		end
+	end
+	-- The weakest points that do something, and (separately) the ones PoB sees no value in.
+	local nValued, nNone = 0, 0
+	for _, r in ipairs(removals) do
+		local keep = (r.noValue and nNone < 15) or (not r.noValue and nValued < 15)
+		if keep then
+			if r.noValue then nNone = nNone + 1 else nValued = nValued + 1 end
+			table.insert(out.removals, { id = tostring(r.node.id), name = label(r.node), type = r.node.type, refund = r.refund,
+				nodes = ids(r.list), stats = r.stats, noValue = r.noValue or nil })
+		end
+	end
+	local tTree = os.clock() - t0
+
+	-- ── Anoints: the best notable to anoint on the amulet, verified with the anointed amulet ──
+	-- Candidates (notables with an oil recipe) are ranked by their stand-alone value first, then the
+	-- top ones are tested for real: the amulet with that anoint instead of its current one.
+	out.anoints = { options = {}, current = {} }
+	local its = build.itemsTab
+	local amuletSlot = its.slots["Amulet"]
+	local amulet = amuletSlot and its.items[amuletSlot.selItemId]
+	if not amulet or not amulet.base then
+		out.anoints.unavailable = "no amulet equipped"
+	elseif amulet.base.cannotBeAnointed or amulet.base.subType == "Talisman" or not (amulet.canBeAnointed or amulet.base.type == "Amulet") then
+		out.anoints.unavailable = "this amulet can't be anointed"
+	else
+		local currentSet = {}
+		for _, ml in ipairs(amulet.enchantModLines or {}) do
+			local name = ml.line:match("^Allocates (.+)$")
+			if name then table.insert(out.anoints.current, name); currentSet[name] = true end
+		end
+		-- PoB's own anoint button: copy the amulet, replace its first enchantment with the anoint.
+		local function anointed(node)
+			local item = new("Item"):Item(amulet:BuildRaw())
+			if #item.enchantModLines >= 1 then table.remove(item.enchantModLines, 1) end
+			if node then table.insert(item.enchantModLines, 1, { crafted = true, line = "Allocates " .. node.dn }) end
+			item:BuildAndParseRaw()
+			return item
+		end
+		if #out.anoints.current > 0 then
+			-- The build without its current anoint, so the UI can say what that anoint is worth.
+			local ok, o = pcall(calcFunc, onPlan({ repSlotName = "Amulet", repItem = anointed(nil) }))
+			if ok then out.anoints.withoutStats = pick(o) end
+		end
+		local cands = {}
+		for _, n in pairs(spec.nodes) do
+			if n.recipe and #n.recipe > 0 and not n.alloc and not currentSet[n.dn] and n.modKey ~= "" and not granted[n.id] then
+				if single[n.modKey] == nil then single[n.modKey] = power(calcFunc({ addNodes = { [n] = true } })) end
+				if single[n.modKey] > 0.3 then table.insert(cands, { node = n, est = single[n.modKey] }) end
+			end
+		end
+		table.sort(cands, function(a, b) return a.est > b.est end)
+		local opts = {}
+		for i = 1, math.min(20, #cands) do
+			local n = cands[i].node
+			local ok, o = pcall(calcFunc, onPlan({ repSlotName = "Amulet", repItem = anointed(n) }))
+			if ok and gain(o) > 0.3 and not breaks(o) then
+				table.insert(opts, { id = tostring(n.id), name = n.dn, oils = n.recipe, stats = pick(o), p = gain(o) })
+			end
+		end
+		table.sort(opts, function(a, b) return a.p > b.p end)
+		for i = 1, math.min(8, #opts) do opts[i].p = nil; table.insert(out.anoints.options, opts[i]) end
+	end
+	local tAnoint = os.clock() - t0 - tTree
+
+	-- ── Support gems in the main skill's link group ──
+	-- PoB's own gem dropdown trick: put another gem in a slot, recalculate, put the old one back.
+	-- Each candidate first replaces the weakest support; the best few are then tried in every slot.
+	out.gems = { supports = {}, swaps = {} }
+	local st = build.skillsTab
+	local group = st.socketGroupList[build.mainSocketGroup]
+	if group and not group.source and group.displaySkillList and group.displaySkillList[1] then
+		local first = group.displaySkillList[group.mainActiveSkill or 1] or group.displaySkillList[1]
+		out.gems.skill = first.activeEffect and first.activeEffect.grantedEffect and first.activeEffect.grantedEffect.name
+		out.gems.group = group.label ~= "" and group.label or nil
+		local inGroup, slots = {}, {}
+		for i, g in ipairs(group.gemList) do
+			if g.gemData then
+				inGroup[g.gemData.grantedEffect.id] = i
+				if g.gemData.grantedEffect.support and g.enabled ~= false then table.insert(slots, i) end
+			end
+		end
+		local function withGem(i, gemData)
+			local g = group.gemList[i]
+			local saved = { g.gemData, g.level, g.enabled, g.displayEffect }
+			if gemData then
+				g.gemData, g.level, g.displayEffect = gemData, st:ProcessGemLevel(gemData), nil
+			else
+				g.enabled = false
+			end
+			local ok, o = pcall(calcFunc, onPlan({}))
+			g.gemData, g.level, g.enabled, g.displayEffect = saved[1], saved[2], saved[3], saved[4]
+			return ok and o or nil
+		end
+		-- What each support currently adds (the build with that gem switched off).
+		local weakest, weakestPower
+		for _, i in ipairs(slots) do
+			local g = group.gemList[i]
+			local o = withGem(i, nil)
+			if o then
+				table.insert(out.gems.supports, { name = g.gemData.name, level = g.level, quality = g.quality, stats = pick(o) })
+				local loss = -gain(o)
+				if not weakestPower or loss < weakestPower then weakest, weakestPower = i, loss end
+			end
+		end
+		if weakest then
+			local function supportsSkill(gd)
+				for _, skill in ipairs(group.displaySkillList) do
+					if calcLib.canGrantedEffectSupportActiveSkill(gd.grantedEffect, skill) then return true end
+				end
+			end
+			local tried, seenName = {}, {}
+			for _, gd in pairs(data.gems) do
+				local ge = gd.grantedEffect
+				if ge and ge.support and not ge.hideFromGemList and not ge.imbuedOnly and not ge.legacy
+					and not inGroup[ge.id] and not seenName[gd.name] and supportsSkill(gd) then
+					seenName[gd.name] = true
+					-- An Awakened version of a gem you have replaces that gem; skip a normal version of an Awakened one you have.
+					local target = ge.plusVersionOf and inGroup[ge.plusVersionOf] or nil
+					local hasPlus = false
+					for id in pairs(inGroup) do
+						local other = data.skills[id]
+						if other and other.plusVersionOf == ge.id then hasPlus = true end
+					end
+					if not hasPlus then
+						local slot = target or weakest
+						local o = withGem(slot, gd)
+						if o then table.insert(tried, { gd = gd, slot = slot, fixed = target ~= nil, o = o, p = gain(o) }) end
+					end
+				end
+			end
+			table.sort(tried, function(a, b) return a.p > b.p end)
+			for k = 1, math.min(6, #tried) do
+				local t = tried[k]
+				if not t.fixed then
+					for _, i in ipairs(slots) do
+						if i ~= t.slot then
+							local o = withGem(i, t.gd)
+							if o and gain(o) > t.p then t.slot, t.o, t.p = i, o, gain(o) end
+						end
+					end
+				end
+			end
+			table.sort(tried, function(a, b) return a.p > b.p end)
+			for _, t in ipairs(tried) do
+				if #out.gems.swaps >= 6 or t.p <= 0.5 then break end
+				if not breaks(t.o) then
+					local old = group.gemList[t.slot]
+					table.insert(out.gems.swaps, { add = t.gd.name, remove = old.gemData.name, level = st:ProcessGemLevel(t.gd),
+						quality = old.quality, stats = pick(t.o) })
+				end
+			end
+		end
+	end
+	local tGems = os.clock() - t0 - tTree - tAnoint
+
+	io.stderr:write(string.format("advice: %d adds, %d masteries, %d removals | tree %.1fs, anoints %.1fs, gems %.1fs\n",
+		#adds, #masteries, #removals, tTree, tAnoint, tGems))
+	io.write("@@RESULT " .. dkjson.encode(out) .. "\n")
+	os.exit(0)
+end
+
 -- ── mode "swaps" (default): stats with each item equipped, one at a time ─────────────────────
 local results = { base = pick(baseOutput), swaps = {} }
 for _, swap in ipairs(job.swaps or {}) do

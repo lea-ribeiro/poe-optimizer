@@ -26,6 +26,9 @@ import SavedPoBPanel from '@/components/SavedPoBPanel';
 import BuildPanel, { getRarityColor } from '@/components/BuildPanel';
 import GearMatchUpSection from '@/components/GearMatchUpSection';
 import TreeComparisonSection from '@/components/TreeComparisonSection';
+import TreeAdviceSection from '@/components/TreeAdviceSection';
+import GemAdviceSection from '@/components/GemAdviceSection';
+import { fetchBuildAdvice, focusValues, type BuildAdviceState } from '@/lib/build-advice';
 import SocketLinksSection from '@/components/SocketLinksSection';
 import { buildItemTradeUrl } from '@/lib/trade-stats';
 
@@ -80,6 +83,9 @@ export default function Home() {
   const [swapImpact, setSwapImpact] = useState<SwapImpactState>({ status: 'idle', bySlot: {} });
   // Results of "Find Upgrades" (trade listings tested in the current build); also exported.
   const [foundUpgrades, setFoundUpgrades] = useState<FoundSlot[] | null>(null);
+  // Tree / anoint / gem advice for the current build (headless PoB); runs by itself once a build is decoded.
+  const [advice, setAdvice] = useState<BuildAdviceState>({ status: 'idle' });
+  const [adviceRun, setAdviceRun] = useState(0);
   const [targetBuildData, setTargetBuildData] = useState<any>(null);
   const [analyzedItems, setAnalyzedItems] = useState<BuildItem[]>([]);
   const [targetAnalyzedItems, setTargetAnalyzedItems] = useState<BuildItem[]>([]);
@@ -216,6 +222,7 @@ export default function Home() {
     setCurrentXml('');
     setSwapImpact({ status: 'idle', bySlot: {} });
     setFoundUpgrades(null);
+    setAdvice({ status: 'idle' });
     setTargetBuildData(null);
     setAnalyzedItems([]);
     setTargetAnalyzedItems([]);
@@ -477,7 +484,23 @@ export default function Home() {
   const rankedGaps = rankGaps(gearComparison, swapImpact.bySlot, divineRate, budget);
 
   // ── Export everything as a standalone HTML file to send to a friend ──────────────────────
-  const reportStillLoading = marketPending > 0 || swapImpact.status === 'pending';
+  // ── Build advice: tree, anoint, gems (works with just your PoB). With a target, its notables/keystones are
+  // valued in your build too. Waits until decoding finishes so it runs once per build.
+  const focusIds = useMemo(() => (targetBuildData && treeDiff
+    ? [...treeDiff.keystonesOnlyInTarget, ...treeDiff.notablesOnlyInTarget].filter(n => !n.ascendancyName).map(n => n.id)
+    : []), [targetBuildData, treeDiff]);
+  useEffect(() => {
+    if (!currentXml || loading) return;
+    let cancelled = false;
+    setAdvice({ status: 'pending' });
+    fetchBuildAdvice(currentXml, focusIds)
+      .then(data => { if (!cancelled) setAdvice({ status: 'done', data }); })
+      .catch(e => { if (!cancelled) setAdvice({ status: 'error', error: e.message }); });
+    return () => { cancelled = true; };
+  }, [currentXml, loading, focusIds, adviceRun]);
+  const targetNodeValues = useMemo(() => focusValues(advice.data), [advice.data]);
+
+  const reportStillLoading = marketPending > 0 || swapImpact.status === 'pending' || advice.status === 'pending';
   const handleExportReport = () => {
     const b = buildData?.PathOfBuilding?.Build?.[0]?.$ ?? {};
     const styles = [archetype?.isCrit && 'Crit', archetype?.isMinion && 'Minion', archetype?.isSpell && 'Spell', archetype?.isAttack && 'Attack']
@@ -508,6 +531,7 @@ export default function Home() {
       mastery: masteryDiff,
       cluster: clusterDiff,
       found: foundUpgrades ?? undefined,
+      advice: advice.data,
     });
     const slug = `${b.ascendClassName || b.className || 'build'}-${archetype?.mainSkillName || ''}`
       .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -870,6 +894,17 @@ export default function Home() {
                 />
               )}
 
+              {/* TREE + GEM ADVICE: also work with just your own PoB (one PoB run feeds both) */}
+              {buildData && currentXml && (
+                <TreeAdviceSection
+                  state={advice}
+                  nodeMap={treeNodeMap}
+                  currentIds={currentNodeIds}
+                  onRetry={() => setAdviceRun(n => n + 1)}
+                />
+              )}
+              {buildData && currentXml && <GemAdviceSection state={advice} />}
+
               {/* CURRENT / TARGET BUILD PANELS */}
               {buildData && (
                 <BuildPanel
@@ -925,6 +960,8 @@ export default function Home() {
                   targetNodeIds={targetNodeIds}
                   masteryDiff={masteryDiff}
                   clusterDiff={clusterDiff}
+                  nodeValues={targetNodeValues}
+                  valuesPending={advice.status === 'pending'}
                   isOpen={sections.tree}
                   onToggle={() => toggleSection('tree')}
                 />

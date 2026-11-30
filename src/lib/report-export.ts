@@ -10,6 +10,7 @@ import type { GemDiffRow, FlatGem } from './gem-diff';
 import type { TreeDiffResult, MasteryDiffEntry, ClusterJewelDiff, TreeNodeEntry } from './tree-engine';
 import { formatPct } from './swap-impact';
 import { bestBuys, itemModLines, type FoundSlot, type FoundListing } from './upgrade-finder';
+import { impactVs, worthOf, oilName, type BuildAdvice } from './build-advice';
 
 export type ReportData = {
   generatedAt: Date;
@@ -38,6 +39,8 @@ export type ReportData = {
   tree?: TreeDiffResult | null;
   mastery?: MasteryDiffEntry[];
   cluster?: ClusterJewelDiff | null;
+  /** Tree, anoint and gem advice for the build on its own (Tree Advice / Support Gems sections). */
+  advice?: BuildAdvice;
 };
 
 export const esc = (s: unknown) =>
@@ -145,6 +148,64 @@ function foundSection(d: ReportData) {
     <p class="note">Path of Building worked out which stats matter most in each slot for this build. The trade site was then searched for items that keep what the current item gives and add more. Every listing was equipped in this build to measure the real gain. Ranked by power gained (% DPS + % EHP) per divine. Listings sell fast; if one is gone, use the link for similar items.</p>
     ${cards || '<p class="muted">No listing within the price limit beat the current gear.</p>'}
     ${none.length ? `<p class="small muted">No upgrade found within the price limit for: ${esc(none.map(f => slotLabel(f.slot)).join(', '))}.</p>` : ''}
+  </section>`;
+}
+
+function impactSpans(stats: Record<string, number>, ref: Record<string, number>) {
+  const i = impactVs(stats, ref);
+  return `<span class="${pctClass(i.dpsPct)}">${formatPct(i.dpsPct)} DPS</span> <span class="${pctClass(i.ehpPct)}">${formatPct(i.ehpPct)} EHP</span>`;
+}
+const pts = (n: number) => `${n} pt${n === 1 ? '' : 's'}`;
+
+function treeAdviceSection(d: ReportData) {
+  const a = d.advice;
+  if (!a) return '';
+  const url = safeUrl(a.plan.url);
+  const steps = a.plan.steps.map((s, i) => `<li><b class="good">${esc(s.name)}</b> <span class="muted">(${pts(s.cost)})</span>${
+    s.remove.length ? ` · refund <span class="bad">${esc(s.remove.map(r => r.name + (r.refund > 1 ? ` (${r.refund})` : '')).join(', '))}</span>` : ''
+  } <span class="muted">→ ${i === a.plan.steps.length - 1 ? 'total' : 'so far'}:</span> ${impactSpans(s.stats, a.base)}</li>`).join('');
+  const adds = a.adds.slice(0, 6).map(n => `<li>${esc(n.name)} <span class="muted">(${pts(n.cost)})</span> — ${impactSpans(n.stats, a.afterPlan)}</li>`).join('');
+  const masteries = a.masteries.slice(0, 4).map(m => `<li><b>${esc(m.name)}</b>: ${esc(m.effect)}${m.from ? ` <span class="muted">(instead of ${esc(m.from)})</span>` : ''} — ${impactSpans(m.stats, a.base)}</li>`).join('');
+  const noValue = a.removals.filter(r => r.noValue);
+  const anoints = a.anoints.options.slice(0, 4).map(o => `<li><b>${esc(o.name)}</b> <span class="muted">(${esc(o.oils.map(oilName).join(' + '))})</span> — ${impactSpans(o.stats, a.afterPlan)}</li>`).join('');
+  const anointNow = a.anoints.current.length
+    ? `<p class="small muted">Now: ${esc(a.anoints.current.join(', '))}${a.anoints.withoutStats ? `, worth ${impactSpans(a.afterPlan, a.anoints.withoutStats)}` : ''}. Gains below include losing it.</p>`
+    : '';
+  return `
+  <section>
+    <h2>Passive tree advice</h2>
+    <p class="note">${a.points.used} / ${a.points.available} passive points used${a.points.free > 0 ? ` (<b>${a.points.free} unspent</b>)` : ''}. Every change below was tested in this build with Path of Building.</p>
+    <article class="card">
+      <div class="card-head"><span class="slot">Respec plan</span>${a.plan.stats ? `<span class="price">${impactSpans(a.plan.stats, a.base)}</span>` : ''}</div>
+      ${steps ? `<ol class="small">${steps}</ol>
+      <p class="small muted">Each step was tested with every earlier step applied. No step loses more than 5% DPS or EHP; passives Path of Building can't measure are never refunded.</p>
+      ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the planned tree ↗</a>` : ''}`
+      : '<p class="small muted">No change found that is clearly stronger. By Path of Building\'s measure the tree is already efficient.</p>'}
+    </article>
+    <div class="cols">
+      ${adds ? `<div class="mods"><p class="label prio-t">Best next passives${steps ? ' (after the plan)' : ''}</p><ul>${adds}</ul></div>` : ''}
+      ${masteries ? `<div class="mods"><p class="label prio-t">Masteries</p><ul>${masteries}</ul></div>` : ''}
+      ${anoints ? `<div class="mods"><p class="label prio-t">Amulet anoint</p>${anointNow}<ul>${anoints}</ul></div>` : ''}
+    </div>
+    ${noValue.length ? `<p class="small muted">Path of Building sees no value in: ${esc(noValue.map(r => r.name).join(', '))}. Often utility it can't measure; keep them if they do something for you.</p>` : ''}
+  </section>`;
+}
+
+function gemAdviceSection(d: ReportData) {
+  const a = d.advice;
+  if (!a?.gems.supports.length) return '';
+  const supports = [...a.gems.supports]
+    .sort((x, y) => worthOf(x.stats, a.afterPlan).power - worthOf(y.stats, a.afterPlan).power)
+    .map(s => `<li>${esc(s.name)} <span class="muted">${s.level}/${s.quality}</span> — adds ${impactSpans(a.afterPlan, s.stats)}</li>`).join('');
+  const swaps = a.gems.swaps.map(s => `<li><span class="bad">${esc(s.remove)}</span> → <b class="good">${esc(s.add)}</b> <span class="muted">${s.level}/${s.quality}</span> — ${impactSpans(s.stats, a.afterPlan)}</li>`).join('');
+  return `
+  <section>
+    <h2>Support gems${a.gems.skill ? ` · ${esc(a.gems.skill)}` : ''}</h2>
+    <p class="note">Every support gem that fits the main skill was tried in its link with Path of Building${a.plan.steps.length ? ', with the passive tree plan above applied' : ''}.</p>
+    <div class="cols">
+      <div class="mods"><p class="label prio-t">What each support adds (weakest first)</p><ul>${supports}</ul></div>
+      <div class="mods"><p class="label prio-t">Better supports</p>${swaps ? `<ul>${swaps}</ul>` : '<p class="small muted">None: the link is already well chosen.</p>'}</div>
+    </div>
   </section>`;
 }
 
@@ -284,6 +345,8 @@ export function buildReportHtml(d: ReportData): string {
   </header>
 
   ${foundSection(d)}
+  ${treeAdviceSection(d)}
+  ${gemAdviceSection(d)}
 
   ${d.hasTarget ? `
   <section>
@@ -302,7 +365,7 @@ export function buildReportHtml(d: ReportData): string {
     })()}
   </section>
   ${gemsSection(d)}
-  ${treeSection(d)}` : d.found ? '' : '<p class="note">Nothing to report yet: click <b>Find Upgrades</b> (or add a goal build) before exporting.</p>'}
+  ${treeSection(d)}` : d.found || d.advice ? '' : '<p class="note">Nothing to report yet: click <b>Find Upgrades</b> (or add a goal build) before exporting.</p>'}
 
   <footer>
     Made with Exile's Lens on ${esc(date)}. Prices are a snapshot from that moment and move fast — check the trade links before buying.

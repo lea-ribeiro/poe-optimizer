@@ -95,7 +95,7 @@ const asArray = (v: unknown) => (Array.isArray(v) ? v : []);
 // ── Disk cache for the roadmap runs ──────────────────────────────────────────
 // Passive values and the levelling PoB depend only on the build, so re-opening a build you looked at
 // before is instant (and survives restarts). Item swaps/trade queries change constantly: memory only.
-const DISK_MODES = new Set(['nodepower', 'levelling']);
+const DISK_MODES = new Set(['nodepower', 'levelling', 'advice']);
 const DISK_DIR = path.join(process.cwd(), '.cache', 'pob-engine');
 const DISK_MAX = 60;
 
@@ -187,5 +187,82 @@ export function buildLevellingPob(xml: string, mainSkill: string, stages: Levell
   return cachedRun({ mode: 'levelling', xml, mainSkill, stages }, p => ({
     xml: String(p.xml || ''),
     stages: asArray(p.stages).map((s: any) => ({ ...s, missing: asArray(s.missing), mainGems: asArray(s.mainGems) })),
+  }));
+}
+
+// ── Build advice (tree, anoint, support gems) ─────────────────────────────────
+/** A passive (or the path to it) worth taking; stats = the build with the path added. */
+export type TreeAdviceNode = { id: string; name: string; type: string; cost: number; path: string[]; stats: PobStats };
+/** A mastery effect to pick (cost 0 = switch an allocated mastery from `from`). */
+export type TreeAdviceMastery = { id: string; name: string; effect: string; from?: string; cost: number; stats: PobStats };
+/** An allocated branch that could be refunded; stats = the build without it. noValue: PoB measures nothing. */
+export type TreeAdviceRemoval = { id: string; name: string; type: string; refund: number; nodes: string[]; stats: PobStats; noValue?: boolean };
+export type TreeAdviceStep = {
+  id: string; name: string; type: string; nodes: string[]; cost: number;
+  remove: { id: string; name: string; nodes: string[]; refund: number }[];
+  /** The build with every step up to this one applied. */
+  stats: PobStats;
+};
+/** An amulet anoint to apply instead of the current one; stats = the build with it. */
+export type AnointOption = { id: string; name: string; oils: string[]; stats: PobStats };
+/** A support gem you have; stats = the build with it switched off (so the loss is what it adds). */
+export type SupportValue = { name: string; level: number; quality: number; stats: PobStats };
+/** Replace `remove` with `add` in the main link group; stats = the build with the swap. */
+export type GemSwap = { add: string; remove: string; level: number; quality: number; stats: PobStats };
+
+export type BuildAdvice = {
+  base: PobStats;
+  points: { used: number; available: number; free: number };
+  /** Greedy respec: free points first, then refunds; url = the planned tree (official tree link). */
+  plan: { steps: TreeAdviceStep[]; stats?: PobStats; url?: string };
+  /** Best next passives, measured on top of the plan; compare their stats with afterPlan. */
+  adds: TreeAdviceNode[];
+  /** The build with the whole plan applied (= base if no plan). Adds, anoints and gems compare to it. */
+  afterPlan: PobStats;
+  masteries: TreeAdviceMastery[];
+  removals: TreeAdviceRemoval[];
+  /** The focus nodes asked for (e.g. a target build's), each valued on its own against base. */
+  focus: TreeAdviceNode[];
+  /** Amulet anoint: current anoint(s), the build without them, and better options. */
+  anoints: { current: string[]; withoutStats?: PobStats; options: AnointOption[]; unavailable?: string };
+  /** Support gems of the main skill's link group. */
+  gems: { skill?: string; group?: string; supports: SupportValue[]; swaps: GemSwap[] };
+};
+
+/**
+ * Where one build could be stronger, all measured by Path of Building: unspent points and respec
+ * swaps (a verified plan), best next passives, mastery picks, weakest branches, the amulet anoint
+ * and the main link's support gems. focus = node ids to value however far away (a target build's).
+ */
+export function calculateBuildAdvice(xml: string, focus: string[] = []): Promise<BuildAdvice> {
+  const node = (n: any): TreeAdviceNode => ({ ...n, path: asArray(n.path), stats: n.stats || {} });
+  return cachedRun({ mode: 'advice', xml, focus: [...focus].sort() }, p => ({
+    base: p.base || {},
+    points: p.points || { used: 0, available: 0, free: 0 },
+    plan: {
+      steps: asArray(p.plan?.steps).map((s: any) => ({
+        ...s, nodes: asArray(s.nodes), stats: s.stats || {},
+        remove: asArray(s.remove).map((r: any) => ({ ...r, nodes: asArray(r.nodes) })),
+      })),
+      stats: p.plan?.stats,
+      url: p.plan?.url,
+    },
+    adds: asArray(p.adds).map(node),
+    afterPlan: p.afterPlan || p.base || {},
+    masteries: asArray(p.masteries) as TreeAdviceMastery[],
+    removals: asArray(p.removals).map((r: any) => ({ ...r, nodes: asArray(r.nodes), stats: r.stats || {} })),
+    focus: asArray(p.focus).map(node),
+    anoints: {
+      current: asArray(p.anoints?.current) as string[],
+      withoutStats: p.anoints?.withoutStats,
+      options: asArray(p.anoints?.options).map((a: any) => ({ ...a, oils: asArray(a.oils) })),
+      unavailable: p.anoints?.unavailable,
+    },
+    gems: {
+      skill: p.gems?.skill,
+      group: p.gems?.group,
+      supports: asArray(p.gems?.supports) as SupportValue[],
+      swaps: asArray(p.gems?.swaps) as GemSwap[],
+    },
   }));
 }

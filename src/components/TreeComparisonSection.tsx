@@ -3,6 +3,7 @@
 import type { TreeDiffResult, TreeNodeEntry, MasteryDiffEntry, ClusterJewelDiff } from '@/lib/tree-engine';
 import type { TreeNodeMap } from '@/lib/tree-data';
 import TreeDiagram from './TreeDiagram';
+import { formatPct, type SwapImpact } from '@/lib/swap-impact';
 
 type Props = {
   treeDiff: TreeDiffResult;
@@ -11,19 +12,30 @@ type Props = {
   targetNodeIds: string[];
   masteryDiff: MasteryDiffEntry[];
   clusterDiff: ClusterJewelDiff | null;
+  /** What each of the target's passives is worth in *your* build (Tree Advice focus nodes). */
+  nodeValues?: Record<string, SwapImpact & { cost: number }>;
+  valuesPending?: boolean;
   isOpen: boolean;
   onToggle: () => void;
 };
 
+const pctCls = (x: number) => (x >= 0.5 ? 'text-green-400' : x <= -0.5 ? 'text-red-400' : 'text-slate-500');
+
 export default function TreeComparisonSection({
   treeDiff, treeNodeMap, currentNodeIds, targetNodeIds,
-  masteryDiff, clusterDiff, isOpen, onToggle,
+  masteryDiff, clusterDiff, nodeValues = {}, valuesPending, isOpen, onToggle,
 }: Props) {
+  // Target passives you'd gain the most from (per point, travel included) first.
+  const byValue = (list: TreeNodeEntry[]) => {
+    const per = (n: TreeNodeEntry) => { const v = nodeValues[n.id]; return v ? v.power / Math.max(1, v.cost) : -Infinity; };
+    return [...list].sort((a, b) => per(b) - per(a));
+  };
   const diffGroups: { label: string; added: TreeNodeEntry[]; removed: TreeNodeEntry[] }[] = [
-    { label: 'Keystones', added: treeDiff.keystonesOnlyInTarget, removed: treeDiff.keystonesOnlyInCurrent },
-    { label: 'Notables', added: treeDiff.notablesOnlyInTarget, removed: treeDiff.notablesOnlyInCurrent },
+    { label: 'Keystones', added: byValue(treeDiff.keystonesOnlyInTarget), removed: treeDiff.keystonesOnlyInCurrent },
+    { label: 'Notables', added: byValue(treeDiff.notablesOnlyInTarget), removed: treeDiff.notablesOnlyInCurrent },
     { label: 'Ascendancy', added: treeDiff.ascendancyOnlyInTarget, removed: treeDiff.ascendancyOnlyInCurrent },
   ];
+  const hasValues = Object.keys(nodeValues).length > 0;
 
   return (
     <section className="bg-slate-900 rounded-3xl border border-slate-800 shadow-xl overflow-visible">
@@ -42,6 +54,14 @@ export default function TreeComparisonSection({
         <div className="p-8 pt-0 space-y-8 animate-in slide-in-from-top-4 duration-500">
           <TreeDiagram nodeMap={treeNodeMap} currentIds={currentNodeIds} targetIds={targetNodeIds} />
 
+          {(hasValues || valuesPending) && (
+            <p className="text-[11px] text-slate-400">
+              {valuesPending
+                ? 'Path of Building is measuring what each of the goal build\'s passives would add to your build…'
+                : 'Goal-build passives are sorted by what they add to your build per point. Each is measured on its own, including the travel points from your current tree.'}
+            </p>
+          )}
+
           {diffGroups.map(({ label, added, removed }) =>
             (added.length > 0 || removed.length > 0) && (
               <div key={label} className="space-y-3">
@@ -52,7 +72,17 @@ export default function TreeComparisonSection({
                       <p className="text-[11px] text-slate-600 italic">No {label.toLowerCase()} to allocate.</p>
                     ) : added.map(n => (
                       <div key={n.id} className="p-3 bg-green-950/10 border border-green-900/20 rounded-xl">
-                        <p className="text-[12px] font-bold text-green-400">+ {n.name}</p>
+                        <div className="flex justify-between gap-3 flex-wrap">
+                          <p className="text-[12px] font-bold text-green-400">+ {n.name}</p>
+                          {nodeValues[n.id] && (
+                            <span className="text-[11px] font-black whitespace-nowrap">
+                              <span className={pctCls(nodeValues[n.id].dpsPct)}>{formatPct(nodeValues[n.id].dpsPct)} DPS</span>
+                              <span className="text-slate-600"> · </span>
+                              <span className={pctCls(nodeValues[n.id].ehpPct)}>{formatPct(nodeValues[n.id].ehpPct)} EHP</span>
+                              <span className="text-slate-500 font-bold"> · {nodeValues[n.id].cost} pt{nodeValues[n.id].cost === 1 ? '' : 's'}</span>
+                            </span>
+                          )}
+                        </div>
                         {n.stats && <p className="text-[10px] text-slate-400 mt-1 leading-snug">{n.stats.join(' ')}</p>}
                       </div>
                     ))}
